@@ -7,6 +7,8 @@
 #   ./tlc.sh naive      CouponIssuance_NaiveRedis.cfg            (반례가 나와야 함)
 #   ./tlc.sh nonidem    CouponIssuance_NonIdempotentConsumer.cfg (반례가 나와야 함)
 #   ./tlc.sh ambiguous  CouponIssuance_CompensateOnAmbiguous.cfg (반례가 나와야 함)
+#   ./tlc.sh loss       CouponIssuance_RedisDataLoss.cfg         (Redis 유실 + DB 방어선, 통과해야 함)
+#   ./tlc.sh lossnoguard CouponIssuance_RedisDataLossNoDbGuard.cfg (Redis 유실, DB 방어선 없음, 반례가 나와야 함)
 #
 # 필요: Java 11+. tla2tools.jar 가 없으면 tlaplus 공식 GitHub 릴리스에서 받아 .tools/ 에 둔다.
 # TLA2TOOLS 환경 변수로 다른 jar 경로를 지정할 수 있다.
@@ -61,6 +63,8 @@ case "${1:-all}" in
   naive)    run "${SPEC}_NaiveRedis.cfg" violation ;;
   nonidem)  run "${SPEC}_NonIdempotentConsumer.cfg" violation ;;
   ambiguous) run "${SPEC}_CompensateOnAmbiguous.cfg" violation ;;
+  loss)     run "${SPEC}_RedisDataLoss.cfg" pass ;;
+  lossnoguard) run "${SPEC}_RedisDataLossNoDbGuard.cfg" violation ;;
   all)
     failed=0
     run "$SPEC.cfg"                            pass      || failed=1
@@ -68,8 +72,10 @@ case "${1:-all}" in
     run "${SPEC}_NaiveRedis.cfg"               violation || failed=1
     run "${SPEC}_NonIdempotentConsumer.cfg"    violation || failed=1
     run "${SPEC}_CompensateOnAmbiguous.cfg"    violation || failed=1
+    run "${SPEC}_RedisDataLoss.cfg"            pass      || failed=1
+    run "${SPEC}_RedisDataLossNoDbGuard.cfg"   violation || failed=1
     echo
     if [[ $failed -eq 0 ]]; then echo ">> 전체 결과: 기대와 일치"; else echo ">> 전체 결과: 불일치 있음"; fi
     exit $failed ;;
-  *) echo "usage: $0 [all|safe|fromzero|naive|nonidem|ambiguous]"; exit 2 ;;
+  *) echo "usage: $0 [all|safe|fromzero|naive|nonidem|ambiguous|loss|lossnoguard]"; exit 2 ;;
 esac

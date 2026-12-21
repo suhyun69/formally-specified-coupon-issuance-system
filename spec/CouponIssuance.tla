@@ -23,6 +23,12 @@
 (*                      FALSE: 기록 여부가 불확실한 발행 실패(타임아웃)는      *)
 (*                             보상하지 않고 재발행                           *)
 (*                      TRUE : 불확실한 실패도 실패로 보고 Redis 선점을 보상   *)
+(*   DbLimitGuard       TRUE : DB 도 INSERT 트랜잭션 안에서 한도를 다시 확인    *)
+(*                             (coupon_stock 조건부 UPDATE). Redis 가 데이터를 *)
+(*                             잃어도 DB 가 10,001 번째 INSERT 를 거절한다      *)
+(*                      FALSE: DB 는 Redis 를 통과한 이벤트를 그대로 저장      *)
+(*                                                                         *)
+(* 장애 주입: MaxRedisDataLoss > 0 이면 Redis 가 선점 데이터 일부를 잃는다.     *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
@@ -37,7 +43,9 @@ CONSTANTS
     MaxPublishAttempts, \* coupon-api 가 Kafka 발행을 시도하는 최대 횟수
     AtomicReserve,      \* BOOLEAN, 위 설명 참고
     IdempotentConsumer, \* BOOLEAN, 위 설명 참고
-    CompensateOnAmbiguousFailure \* BOOLEAN, 위 설명 참고
+    CompensateOnAmbiguousFailure, \* BOOLEAN, 위 설명 참고
+    DbLimitGuard,       \* BOOLEAN, 위 설명 참고
+    MaxRedisDataLoss    \* Redis 데이터 유실 장애가 일어나는 횟수 상한 (0 = 유실 없음)
 
 ASSUME
     /\ Limit \in Nat \ {0}
@@ -50,6 +58,8 @@ ASSUME
     /\ MaxPublishAttempts \in Nat \ {0}
     /\ CompensateOnAmbiguousFailure \in BOOLEAN
     /\ NoUser \notin Users
+    /\ DbLimitGuard \in BOOLEAN
+    /\ MaxRedisDataLoss \in Nat
 
 PCs == {"idle",        \* 요청 대기
         "checkMember", \* member-api 호출
@@ -67,6 +77,7 @@ VARIABLES
     \* Redis
     redisCount,     \* 발급(선점)된 쿠폰 수 카운터
     redisUsers,     \* 선점에 성공한 회원 Set
+    redisDataLosses,\* 지금까지 일어난 Redis 데이터 유실 횟수
     \* Kafka
     topic,          \* 발행된 발급 이벤트(회원 id)의 로그
     offset,         \* 컨슈머가 커밋한 오프셋
@@ -77,7 +88,7 @@ VARIABLES
     dbUsers         \* 발급 테이블에 존재하는 회원 집합
 
 serverVars == <<pc, req, seenCount, seenDup, publishAttempts>>
-redisVars  == <<redisCount, redisUsers>>
+redisVars  == <<redisCount, redisUsers, redisDataLosses>>
 kafkaVars  == <<topic, offset, inFlight, redeliveries>>
 dbVars     == <<dbCount, dbUsers>>
 vars       == <<serverVars, redisVars, kafkaVars, dbVars>>
@@ -91,6 +102,7 @@ TypeOK ==
     /\ publishAttempts \in [Servers -> 0..MaxPublishAttempts]
     /\ redisCount \in Nat
     /\ redisUsers \subseteq Users
+    /\ redisDataLosses \in 0..MaxRedisDataLoss
     /\ topic \in Seq(Users)
     /\ offset \in 0..Len(topic)
     /\ inFlight \in BOOLEAN
@@ -106,6 +118,7 @@ Init ==
     /\ publishAttempts = [s \in Servers |-> 0]
     /\ redisCount = InitialIssued
     /\ redisUsers = {}
+    /\ redisDataLosses = 0
     /\ topic = << >>
     /\ offset = 0
     /\ inFlight = FALSE
@@ -119,6 +132,15 @@ Finish(s) ==
     /\ seenCount' = [seenCount EXCEPT ![s] = 0]
     /\ seenDup'   = [seenDup EXCEPT ![s] = FALSE]
     /\ publishAttempts' = [publishAttempts EXCEPT ![s] = 0]
+
+\* Redis 선점 보상 (publish_fail_compensate.lua): SREM 이 실제로 지웠을 때만 DECR 한다.
+\* 그 사이 Redis 가 u 를 잃었으면 아무것도 하지 않는다. 이 조건이 없으면 카운터가 두 번 줄어
+\* RedisConsistent 가 깨진다 (TLC 가 Redis 유실 모델에서 찾은 경우).
+Compensate(u) ==
+    IF u \in redisUsers
+      THEN /\ redisUsers' = redisUsers \ {u}
+           /\ redisCount' = redisCount - 1
+      ELSE UNCHANGED <<redisUsers, redisCount>>
 
 -----------------------------------------------------------------------------
 (* coupon-api *)
@@ -153,7 +175,7 @@ ReserveAtomic(s) ==
          ELSE /\ redisUsers' = redisUsers \cup {u}
               /\ redisCount' = redisCount + 1
               /\ pc' = [pc EXCEPT ![s] = "publish"]
-              /\ UNCHANGED <<req, seenCount, seenDup, publishAttempts>>
+              /\ UNCHANGED <<req, seenCount, seenDup, publishAttempts, redisDataLosses>>
     /\ UNCHANGED <<kafkaVars, dbVars>>
 
 \* [잘못된 설계] 1단계: GET count, SISMEMBER users u 를 각각 읽어 둔다.
@@ -174,7 +196,7 @@ WriteStock(s) ==
          ELSE /\ redisUsers' = redisUsers \cup {req[s]}
               /\ redisCount' = redisCount + 1
               /\ pc' = [pc EXCEPT ![s] = "publish"]
-              /\ UNCHANGED <<req, seenCount, seenDup, publishAttempts>>
+              /\ UNCHANGED <<req, seenCount, seenDup, publishAttempts, redisDataLosses>>
     /\ UNCHANGED <<kafkaVars, dbVars>>
 
 \* Kafka 발행 성공: 브로커 ack 를 받음 (acks=all, 멱등 프로듀서).
@@ -192,10 +214,9 @@ Publish(s) ==
 PublishFailCompensate(s) ==
     /\ pc[s] = "publish"
     /\ publishAttempts[s] = 0
-    /\ redisUsers' = redisUsers \ {req[s]}
-    /\ redisCount' = redisCount - 1
+    /\ Compensate(req[s])
     /\ Finish(s)
-    /\ UNCHANGED <<kafkaVars, dbVars>>
+    /\ UNCHANGED <<redisDataLosses, kafkaVars, dbVars>>
 
 \* 결과가 불확실한 발행 실패 (타임아웃, 네트워크 단절 등). 브로커에 기록되었을 수도
 \* (written = TRUE), 아닐 수도 있으며 서버는 둘을 구분할 수 없다.
@@ -218,10 +239,9 @@ PublishAmbiguousFailureCompensate(s) ==
     /\ publishAttempts[s] < MaxPublishAttempts
     /\ \E written \in BOOLEAN :
           topic' = IF written THEN Append(topic, req[s]) ELSE topic
-    /\ redisUsers' = redisUsers \ {req[s]}
-    /\ redisCount' = redisCount - 1
+    /\ Compensate(req[s])
     /\ Finish(s)
-    /\ UNCHANGED <<offset, inFlight, redeliveries, dbVars>>
+    /\ UNCHANGED <<redisDataLosses, offset, inFlight, redeliveries, dbVars>>
 
 \* 선점을 유지한 채 발행을 포기 (PUBLISH_PENDING). 다음 두 경우다.
 \*   - 불확실한 실패가 MaxPublishAttempts 번 반복됨
@@ -241,15 +261,33 @@ ServerCrash(s) ==
     /\ UNCHANGED <<redisVars, kafkaVars, dbVars>>
 
 -----------------------------------------------------------------------------
+(* Redis 장애 *)
+
+\* Redis 가 선점 데이터 일부를 잃는다: AOF 없이 재시작, 비동기 복제 중 장애 조치로 최근 쓰기 유실,
+\* 운영 실수로 키 삭제 등. 잃어버린 회원은 Redis 기준으로 "아직 받지 않은 회원"이 되고
+\* 그 수만큼 카운터도 줄어든다. 즉 이미 발급한 자리가 다시 비어 다른 회원이 가져갈 수 있다.
+RedisDataLoss ==
+    /\ redisDataLosses < MaxRedisDataLoss
+    /\ \E lost \in SUBSET redisUsers :
+          /\ lost # {}
+          /\ redisUsers' = redisUsers \ lost
+          /\ redisCount' = redisCount - Cardinality(lost)
+    /\ redisDataLosses' = redisDataLosses + 1
+    /\ UNCHANGED <<serverVars, kafkaVars, dbVars>>
+
+-----------------------------------------------------------------------------
 (* coupon-consumer (Kafka -> DB) *)
 
 \* 다음 메시지를 가져와 DB 에 INSERT. 오프셋 커밋은 아직 하지 않는다.
+\* INSERT 와 DB 한도 확인은 한 트랜잭션이므로 하나의 원자 스텝이다.
 ConsumeAndInsert ==
     /\ ~inFlight
     /\ offset < Len(topic)
     /\ LET u == topic[offset + 1] IN
        IF IdempotentConsumer /\ u \in dbUsers
          THEN UNCHANGED dbVars                    \* 유니크 제약 위반 -> 무시
+       ELSE IF DbLimitGuard /\ dbCount >= Limit
+         THEN UNCHANGED dbVars                    \* DB 한도 초과 -> 트랜잭션 롤백, 발급 거절
          ELSE /\ dbUsers' = dbUsers \cup {u}
               /\ dbCount' = dbCount + 1
     /\ inFlight' = TRUE
@@ -284,11 +322,18 @@ Next ==
           \/ PublishAmbiguousFailureCompensate(s)
           \/ PublishGiveUp(s)
           \/ ServerCrash(s)
+    \/ RedisDataLoss
     \/ ConsumeAndInsert
     \/ CommitOffset
     \/ ConsumerCrash
 
 Spec == Init /\ [][Next]_vars
+
+\* 대칭 축소용 (cfg 의 SYMMETRY). 서버끼리, 회원끼리, 비회원끼리는 이름을 서로 바꿔도
+\* 명세의 동작이 같다. 그래서 TLC 는 이름만 다른 상태를 하나로 보고 한 번만 검사한다.
+\* 명세가 이 집합들을 대칭으로 다루는 동안에만 쓸 수 있다. 특정 서버나 회원을 따로 다루는 조건
+\* (예: "s1 은 먼저 처리") 을 추가하면 SYMMETRY 를 cfg 에서 빼야 한다.
+Symmetry == Permutations(Servers) \cup Permutations(Members) \cup Permutations(Users \ Members)
 
 -----------------------------------------------------------------------------
 (* 안전성 (Safety) *)
@@ -303,7 +348,9 @@ RedisNoOverReserve == redisCount <= Limit
 NoDuplicateIssuance == dbCount = InitialIssued + Cardinality(dbUsers)
 
 \* DB 에 발급된 회원은 반드시 Redis 에서 선점에 성공한 회원이다.
-IssuedOnlyIfReserved == dbUsers \subseteq redisUsers
+\* Redis 가 데이터를 잃으면 성립하지 않는다(잃어버린 회원은 DB 에만 남는다). 그래서 유실이 없었던
+\* 동안에만 요구한다. 유실이 있어도 NoOverIssuance 는 DbLimitGuard 가 지킨다.
+IssuedOnlyIfReserved == redisDataLosses = 0 => dbUsers \subseteq redisUsers
 
 \* Redis 카운터와 회원 Set 이 일치한다.
 RedisConsistent == redisCount = InitialIssued + Cardinality(redisUsers)
@@ -320,8 +367,9 @@ Safety ==
     /\ OnlyMembersIssued
 
 \* 위 성질을 귀납적으로 지탱하는 보조 불변식:
-\* 토픽에 들어간 메시지는 모두 선점에 성공한 회원의 것이다.
-TopicOnlyReserved == \A i \in 1..Len(topic) : topic[i] \in redisUsers
+\* 토픽에 들어간 메시지는 모두 선점에 성공한 회원의 것이다. (Redis 유실이 없었던 동안)
+TopicOnlyReserved ==
+    redisDataLosses = 0 => \A i \in 1..Len(topic) : topic[i] \in redisUsers
 
 \* 발급 수는 단조 증가한다 (발급된 쿠폰이 회수되지 않는다).
 IssuedMonotonic == [][dbCount' >= dbCount]_dbCount

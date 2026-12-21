@@ -19,13 +19,24 @@ class ConsumeAndInsertTest {
 
     private final IssuedCouponWriter writer = mock(IssuedCouponWriter.class);
     private final IssuedCouponRepository repository = mock(IssuedCouponRepository.class);
-    private final CouponIssuedConsumer consumer = new CouponIssuedConsumer(writer, repository, JsonMapper.builder().build());
+    private final CouponStockService stockService = mock(CouponStockService.class);
+    private final CouponIssuedConsumer consumer =
+            new CouponIssuedConsumer(writer, repository, stockService, JsonMapper.builder().build());
     private final CouponIssuedEvent event = new CouponIssuedEvent(1L, "u1");
 
     @Test
     void 새_회원이면_INSERT_한다() {
         assertThat(consumer.consumeAndInsert(event)).isEqualTo(InsertResult.INSERTED);
         verify(writer).insert(event);
+    }
+
+    @Test
+    @TlaInvariant("NoOverIssuance")
+    void DB_한도에_닿으면_발급하지_않는다() {
+        doThrow(new DbLimitReachedException(event)).when(writer).insert(event);
+
+        assertThat(consumer.consumeAndInsert(event)).isEqualTo(InsertResult.REJECTED_BY_DB_LIMIT);
+        verify(stockService).ensureStock(1L);
     }
 
     @Test

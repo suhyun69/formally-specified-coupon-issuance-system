@@ -27,11 +27,14 @@ public class CouponIssuedConsumer {
 
     private final IssuedCouponWriter writer;
     private final IssuedCouponRepository repository;
+    private final CouponStockService stockService;
     private final JsonMapper jsonMapper;
 
-    public CouponIssuedConsumer(IssuedCouponWriter writer, IssuedCouponRepository repository, JsonMapper jsonMapper) {
+    public CouponIssuedConsumer(IssuedCouponWriter writer, IssuedCouponRepository repository,
+                                CouponStockService stockService, JsonMapper jsonMapper) {
         this.writer = writer;
         this.repository = repository;
+        this.stockService = stockService;
         this.jsonMapper = jsonMapper;
     }
 
@@ -48,12 +51,21 @@ public class CouponIssuedConsumer {
         commitOffset(ack);
     }
 
-    /** 명세 ConsumeAndInsert: IdempotentConsumer = TRUE 이므로 이미 있는 회원이면 무시한다. */
+    /**
+     * 명세 ConsumeAndInsert.
+     * IdempotentConsumer = TRUE 이므로 이미 있는 회원이면 무시하고,
+     * DbLimitGuard = TRUE 이므로 DB 한도에 닿았으면 발급하지 않는다.
+     */
     @TlaAction("ConsumeAndInsert")
     public InsertResult consumeAndInsert(CouponIssuedEvent event) {
+        stockService.ensureStock(event.couponId());
         try {
             writer.insert(event);
             return InsertResult.INSERTED;
+        } catch (DbLimitReachedException e) {
+            // Redis 만으로는 여기까지 올 수 없다. Redis 유실, 한도 설정 불일치 같은 사고가 있었다는 뜻이다.
+            log.error("DB 한도에 닿아 발급을 거절했습니다. Redis 와 DB 의 발급 수가 어긋났습니다: {}", event);
+            return InsertResult.REJECTED_BY_DB_LIMIT;
         } catch (DataIntegrityViolationException e) {
             if (repository.existsByCouponIdAndMemberId(event.couponId(), event.userId())) {
                 log.info("이미 발급된 회원이라 무시합니다: {}", event);

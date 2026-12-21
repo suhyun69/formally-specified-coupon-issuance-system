@@ -5,7 +5,10 @@ import org.springframework.http.HttpStatus;
 /** 발급 요청 결과와 명세에서 그 결과로 끝나는 액션. */
 public enum IssueResult {
 
-    /** Publish(s): 선점 + 발행 성공. DB 저장은 coupon-consumer 가 비동기로 한다. */
+    /**
+     * Publish(s): 선점 + 발행 성공. DB 저장은 coupon-consumer 가 비동기로 한다.
+     * Redis 가 데이터를 잃은 뒤라면 DB 한도 확인(DbLimitGuard)에서 거절될 수 있다.
+     */
     ISSUED(HttpStatus.ACCEPTED),
     /** CheckMember(s) 거절: req[s] \notin Members. */
     NOT_MEMBER(HttpStatus.FORBIDDEN),

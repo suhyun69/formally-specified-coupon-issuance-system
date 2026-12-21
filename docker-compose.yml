@@ -2,8 +2,13 @@
 services:
   redis:
     image: redis:7.4-alpine
+    # 재시작해도 선점 데이터를 잃지 않도록 AOF 를 켠다. everysec 은 최대 1초치를 잃을 수 있고,
+    # 그 경우는 coupon-consumer 의 DB 한도 확인(DbLimitGuard)이 초과 발급을 막는다.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
     ports:
       - "6379:6379"
+    volumes:
+      - redis-data:/data
 
   kafka:
     image: apache/kafka:4.1.1
@@ -21,3 +26,9 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # 토픽은 애플리케이션이 선언한 설정(파티션 수 등)으로만 만든다.
+      # 켜 두면 컨슈머가 먼저 구독할 때 기본 설정(파티션 1개)으로 만들어 버린다.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+
+volumes:
+  redis-data:

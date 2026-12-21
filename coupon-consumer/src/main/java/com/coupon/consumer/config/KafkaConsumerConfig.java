@@ -3,11 +3,13 @@ package com.coupon.consumer.config;
 import com.coupon.common.event.CouponTopics;
 import com.coupon.common.tla.TlaConstant;
 import java.time.Duration;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.TopicPartition;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.ContainerCustomizer;
+import org.springframework.kafka.config.TopicBuilder;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.ConcurrentMessageListenerContainer;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
@@ -35,6 +37,12 @@ public class KafkaConsumerConfig {
         // 형식이 잘못된 메시지는 다시 받아도 소용없다.
         handler.addNotRetryableExceptions(JacksonException.class);
         return handler;
+    }
+
+    /** 재전달을 모두 소진한 메시지를 받을 토픽. coupon-issued 토픽은 coupon-api 가 만든다. */
+    @Bean
+    public NewTopic couponIssuedDeadLetterTopic() {
+        return TopicBuilder.name(CouponTopics.COUPON_ISSUED_DLT).partitions(1).replicas(1).build();
     }
 
     /** 리스너가 KafkaHeaders.DELIVERY_ATTEMPT(명세의 재전달 횟수)를 받을 수 있게 한다. */

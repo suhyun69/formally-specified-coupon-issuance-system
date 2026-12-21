@@ -37,7 +37,8 @@ public final class TlaMapping {
             "WriteStock", "잘못된 설계(AtomicReserve = FALSE) 전용",
             "PublishAmbiguousFailureCompensate", "잘못된 설계(CompensateOnAmbiguousFailure = TRUE) 전용",
             "ServerCrash", "장애: coupon-api 프로세스 종료. 코드가 아니라 환경이 일으킨다",
-            "ConsumerCrash", "장애: 오프셋 커밋 전 컨슈머 종료. Kafka 가 재전달한다");
+            "ConsumerCrash", "장애: 오프셋 커밋 전 컨슈머 종료. Kafka 가 재전달한다",
+            "RedisDataLoss", "장애: Redis 재시작·장애 조치·키 삭제로 선점 데이터 유실");
 
     // ---------------------------------------------------------------- 변수
 
@@ -53,7 +54,8 @@ public final class TlaMapping {
     public static final Map<String, String> MODEL_ONLY_VARIABLES = Map.of(
             "seenCount", "잘못된 설계(ReadStock/WriteStock) 전용",
             "seenDup", "잘못된 설계(ReadStock/WriteStock) 전용",
-            "inFlight", "INSERT 후 오프셋 커밋 전 구간. Kafka 컨슈머 내부 상태라 코드 변수가 없다");
+            "inFlight", "INSERT 후 오프셋 커밋 전 구간. Kafka 컨슈머 내부 상태라 코드 변수가 없다",
+            "redisDataLosses", "장애 주입 횟수를 세는 모델 변수");
 
     // ---------------------------------------------------------------- 상수
 
@@ -64,11 +66,12 @@ public final class TlaMapping {
             "Limit", "Users", "Servers", "MaxPublishAttempts", "AtomicReserve", "CompensateOnAmbiguousFailure");
 
     public static final Set<String> COUPON_CONSUMER_CONSTANTS = Set.of(
-            "MaxRedelivery", "IdempotentConsumer");
+            "Limit", "MaxRedelivery", "IdempotentConsumer", "DbLimitGuard");
 
     public static final Map<String, String> MODEL_ONLY_CONSTANTS = Map.of(
             "InitialIssued", "모델 검사를 한도 근처에서 시작하기 위한 값. 운영에서는 0",
-            "NoUser", "'처리 중인 사용자 없음'. Java 에서는 null");
+            "NoUser", "'처리 중인 사용자 없음'. Java 에서는 null",
+            "MaxRedisDataLoss", "장애 주입 범위. 운영에서는 Redis 유실이 몇 번이든 일어날 수 있다고 본다");
 
     // ---------------------------------------------------------------- 불변식 / 성질
 

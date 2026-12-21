@@ -9,11 +9,20 @@ import static org.mockito.Mockito.reset;
 import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.event.CouponTopics;
 import com.coupon.common.tla.TlaInvariant;
+import com.coupon.consumer.domain.CouponStock;
+import com.coupon.consumer.domain.CouponStockRepository;
 import com.coupon.consumer.domain.IssuedCouponRepository;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -45,6 +54,12 @@ class CouponIssuedConsumerKafkaTest {
 
     @Autowired
     JsonMapper jsonMapper;
+
+    @Autowired
+    CouponStockRepository stockRepository;
+
+    @Autowired
+    CouponIssuedConsumer consumer;
 
     @MockitoSpyBean
     IssuedCouponWriter writer;
@@ -95,13 +110,12 @@ class CouponIssuedConsumerKafkaTest {
 
     @Test
     @TlaInvariant("NoOverIssuance")
-    void 한도만큼의_회원_이벤트가_중복과_섞여_들어와도_dbCount_는_Limit_을_넘지_않는다() {
-        // Redis 가 보장하는 것: topic 의 서로 다른 회원 수 <= Cardinality(redisUsers) <= Limit (TopicOnlyReserved,
-        // RedisNoOverReserve). 컨슈머가 보장해야 하는 것: dbCount = Cardinality(dbUsers) (NoDuplicateIssuance).
-        // 두 가지가 합쳐져 NoOverIssuance 가 된다. 여기서는 Limit 명의 회원 이벤트에 재발행 중복 1,000 건을 섞는다.
+    void Redis_가_한도보다_많은_회원을_통과시켜도_dbCount_는_Limit_을_넘지_않는다() {
+        // 명세 RedisDataLoss 뒤의 상황: Redis 가 이미 발급한 자리를 잃어 Limit 보다 많은 서로 다른 회원이
+        // 토픽에 들어온다. 여기에 재발행 중복 1,000 건을 섞는다. DbLimitGuard 가 Limit 번째 이후를 거절해야 한다.
         long coupon = 300L;
         List<CompletableFuture<?>> sends = new ArrayList<>();
-        for (int i = 1; i <= LIMIT; i++) {
+        for (int i = 1; i <= LIMIT + 300; i++) {
             sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i)));
             if (i % 10 == 0) {
                 sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i)));
@@ -111,9 +125,42 @@ class CouponIssuedConsumerKafkaTest {
 
         await().atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofMillis(500))
                 .until(() -> repository.countByCouponId(coupon) == LIMIT);
-        await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(10))
+        // 남은 메시지가 모두 처리될 때까지 기다린 뒤에도 그대로여야 한다
+        await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(15))
                 .until(() -> repository.countByCouponId(coupon) == LIMIT);
-        assertThat(repository.countByCouponId(coupon)).isLessThanOrEqualTo(LIMIT);
+        assertThat(stockRepository.findById(coupon)).get()
+                .extracting(CouponStock::getIssued).isEqualTo(LIMIT);
+    }
+
+    @Test
+    @TlaInvariant({"NoOverIssuance", "NoDuplicateIssuance"})
+    void 여러_컨슈머가_동시에_INSERT_해도_DB_가_한도를_지킨다() throws Exception {
+        // 리밸런스 중 같은 쿠폰을 여러 컨슈머가 동시에 처리하는 경우. Redis 유실로 Limit + 500 명이 들어왔다.
+        long coupon = 400L;
+        List<Callable<InsertResult>> tasks = new ArrayList<>();
+        for (int i = 1; i <= LIMIT + 500; i++) {
+            CouponIssuedEvent event = new CouponIssuedEvent(coupon, "user-" + i);
+            tasks.add(() -> consumer.consumeAndInsert(event));
+            if (i % 20 == 0) {
+                tasks.add(() -> consumer.consumeAndInsert(event)); // 같은 회원의 중복 메시지
+            }
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(16);
+        Map<InsertResult, Long> results;
+        try {
+            List<InsertResult> outcomes = new ArrayList<>();
+            for (Future<InsertResult> f : pool.invokeAll(tasks)) {
+                outcomes.add(f.get());
+            }
+            results = outcomes.stream().collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
+        } finally {
+            pool.shutdown();
+        }
+
+        assertThat(results.get(InsertResult.INSERTED)).isEqualTo(LIMIT);
+        assertThat(repository.countByCouponId(coupon)).isEqualTo(LIMIT);
+        assertThat(stockRepository.findById(coupon)).get()
+                .extracting(CouponStock::getIssued).isEqualTo(LIMIT);
     }
 
     private void send(CouponIssuedEvent event) {
