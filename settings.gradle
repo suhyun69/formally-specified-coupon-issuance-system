@@ -1,0 +1,6 @@
+rootProject.name = 'formally-specified-coupon-issuance-system'
+
+include 'coupon-common'   // TLA+ 매핑 어노테이션, Kafka 이벤트 스키마
+include 'member-api'      // 명세의 Members, CheckMember 의 응답 측
+include 'coupon-api'      // 명세의 Servers: Request, CheckMember, ReserveAtomic, Publish*
+include 'coupon-consumer' // 명세의 coupon-consumer + DB: ConsumeAndInsert, CommitOffset

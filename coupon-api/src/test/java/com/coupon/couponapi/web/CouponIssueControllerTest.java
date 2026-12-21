@@ -1,0 +1,65 @@
+package com.coupon.couponapi.web;
+
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.coupon.couponapi.issue.CouponIssueService;
+import com.coupon.couponapi.issue.IssueResult;
+import com.coupon.couponapi.member.MemberClient.MemberApiUnavailableException;
+import com.coupon.couponapi.reservation.CouponReservationRepository;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+@WebMvcTest(CouponIssueController.class)
+class CouponIssueControllerTest {
+
+    @Autowired
+    MockMvc mvc;
+
+    @MockitoBean
+    CouponIssueService issueService;
+
+    @MockitoBean
+    CouponReservationRepository reservations;
+
+    @Test
+    void 결과별_HTTP_상태() throws Exception {
+        expect(IssueResult.ISSUED, 202);
+        expect(IssueResult.PUBLISH_PENDING, 202);
+        expect(IssueResult.NOT_MEMBER, 403);
+        expect(IssueResult.DUPLICATE, 409);
+        expect(IssueResult.SOLD_OUT, 409);
+        expect(IssueResult.FAILED, 503);
+    }
+
+    @Test
+    void member_api_장애는_503() throws Exception {
+        when(issueService.issue(anyLong(), anyString()))
+                .thenThrow(new MemberApiUnavailableException(new RuntimeException("down")));
+        issue().andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void userId_가_없으면_400() throws Exception {
+        mvc.perform(post("/api/coupons/1/issue").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    private void expect(IssueResult result, int httpStatus) throws Exception {
+        when(issueService.issue(anyLong(), anyString())).thenReturn(result);
+        issue().andExpect(status().is(httpStatus)).andExpect(jsonPath("$.result").value(result.name()));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions issue() throws Exception {
+        return mvc.perform(post("/api/coupons/1/issue").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"userId\":\"u1\"}"));
+    }
+}

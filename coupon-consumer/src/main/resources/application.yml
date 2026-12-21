@@ -1,0 +1,41 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: coupon-consumer
+  datasource:
+    url: jdbc:h2:mem:coupon;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: coupon-consumer
+      auto-offset-reset: earliest
+      # 명세 CommitOffset: INSERT 가 끝난 뒤에만 직접 커밋한다 (at-least-once).
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      # DLT 발행용
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    listener:
+      ack-mode: manual_immediate
+
+coupon:
+  consumer:
+    # 명세의 MaxRedelivery. 처리 실패 시 같은 메시지를 다시 받는 횟수. 다 쓰면 DLT 로 보낸다(발급되지 않음).
+    max-redelivery: 5
+    redelivery-interval: 1s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

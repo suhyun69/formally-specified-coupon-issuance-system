@@ -1,0 +1,30 @@
+package com.coupon.couponapi.issue;
+
+import org.springframework.http.HttpStatus;
+
+/** 발급 요청 결과와 명세에서 그 결과로 끝나는 액션. */
+public enum IssueResult {
+
+    /** Publish(s): 선점 + 발행 성공. DB 저장은 coupon-consumer 가 비동기로 한다. */
+    ISSUED(HttpStatus.ACCEPTED),
+    /** CheckMember(s) 거절: req[s] \notin Members. */
+    NOT_MEMBER(HttpStatus.FORBIDDEN),
+    /** ReserveAtomic(s): u \in redisUsers. */
+    DUPLICATE(HttpStatus.CONFLICT),
+    /** ReserveAtomic(s): redisCount >= Limit. */
+    SOLD_OUT(HttpStatus.CONFLICT),
+    /** PublishFailCompensate(s): 확실한 발행 실패, 선점을 되돌림. 다시 요청할 수 있다. */
+    FAILED(HttpStatus.SERVICE_UNAVAILABLE),
+    /** PublishGiveUp(s): 발행 결과를 알 수 없음. 선점은 유지되며 발급되었을 수도 있다. */
+    PUBLISH_PENDING(HttpStatus.ACCEPTED);
+
+    private final HttpStatus status;
+
+    IssueResult(HttpStatus status) {
+        this.status = status;
+    }
+
+    public HttpStatus status() {
+        return status;
+    }
+}

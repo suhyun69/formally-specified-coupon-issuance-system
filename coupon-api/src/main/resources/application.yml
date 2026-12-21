@@ -1,0 +1,44 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: coupon-api
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      timeout: 2s
+  kafka:
+    bootstrap-servers: localhost:9092
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # 명세 Publish(s) 의 전제: 브로커 ack 를 받은 메시지만 "발행 성공"으로 본다.
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 3000
+        request.timeout.ms: 3000
+        delivery.timeout.ms: 10000
+
+coupon:
+  # 명세의 Limit
+  limit: 10000
+  member-api:
+    base-url: http://localhost:8081
+    timeout: 2s
+  publish:
+    # 명세의 MaxPublishAttempts. 결과가 불확실한 발행 실패를 몇 번까지 재시도할지.
+    max-attempts: 3
+    # 브로커 ack 를 기다리는 시간. delivery.timeout.ms 보다 길게 둔다.
+    ack-timeout: 12s
+  topic:
+    partitions: 3
+    replicas: 1
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

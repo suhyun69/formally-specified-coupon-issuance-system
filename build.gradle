@@ -1,0 +1,46 @@
+// 버전은 start.spring.io 기본값 기준 (Spring Boot 4.2.1, Java 25, Gradle 9.9.4)
+plugins {
+    id 'org.springframework.boot' version '4.2.1' apply false
+    id 'io.spring.dependency-management' version '1.1.7' apply false
+}
+
+subprojects {
+    group = 'com.coupon'
+    version = '0.0.1-SNAPSHOT'
+
+    apply plugin: 'java'
+    apply plugin: 'io.spring.dependency-management'
+
+    java {
+        toolchain {
+            languageVersion = JavaLanguageVersion.of(25)
+        }
+    }
+
+    repositories {
+        mavenCentral()
+    }
+
+    dependencyManagement {
+        imports {
+            mavenBom org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES
+        }
+    }
+
+    dependencies {
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.compilerArgs += ['-parameters']
+        options.encoding = 'UTF-8'
+    }
+
+    tasks.named('test') {
+        useJUnitPlatform()
+        // 명세 파일(spec/CouponIssuance.tla)을 읽는 적합성 테스트를 위해 루트 경로를 넘긴다.
+        systemProperty 'tla.spec.dir', rootProject.file('spec').absolutePath
+        inputs.files(rootProject.fileTree('spec') { include '*.tla', '*.cfg' })
+                .withPropertyName('tlaSpec').withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+}

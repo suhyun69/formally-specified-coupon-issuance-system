@@ -1,0 +1,90 @@
+package com.coupon.common.tla.conformance;
+
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
+ * <ul>
+ *   <li>각 모듈의 적합성 테스트는 자기 몫의 이름이 실제 코드에 어노테이션으로 붙어 있는지 확인한다.</li>
+ *   <li>coupon-common 의 커버리지 테스트는 이 표가 명세의 모든 이름을 빠짐없이 덮는지 확인한다.</li>
+ * </ul>
+ * docs/spec-mapping.md 가 이 표를 사람이 읽기 좋게 풀어 쓴 문서다.
+ */
+public final class TlaMapping {
+
+    // ---------------------------------------------------------------- 액션 (Next 의 갈래)
+
+    public static final Set<String> MEMBER_API_ACTIONS = Set.of(
+            "CheckMember");
+
+    public static final Set<String> COUPON_API_ACTIONS = Set.of(
+            "Request",
+            "CheckMember",
+            "ReserveAtomic",
+            "Publish",
+            "PublishFailCompensate",
+            "PublishAmbiguousFailure",
+            "PublishGiveUp");
+
+    public static final Set<String> COUPON_CONSUMER_ACTIONS = Set.of(
+            "ConsumeAndInsert",
+            "CommitOffset");
+
+    /** 코드로 구현하지 않는 액션과 그 이유. */
+    public static final Map<String, String> MODEL_ONLY_ACTIONS = Map.of(
+            "ReadStock", "잘못된 설계(AtomicReserve = FALSE) 전용. 구현은 ReserveAtomic 만 쓴다",
+            "WriteStock", "잘못된 설계(AtomicReserve = FALSE) 전용",
+            "PublishAmbiguousFailureCompensate", "잘못된 설계(CompensateOnAmbiguousFailure = TRUE) 전용",
+            "ServerCrash", "장애: coupon-api 프로세스 종료. 코드가 아니라 환경이 일으킨다",
+            "ConsumerCrash", "장애: 오프셋 커밋 전 컨슈머 종료. Kafka 가 재전달한다");
+
+    // ---------------------------------------------------------------- 변수
+
+    public static final Set<String> COMMON_VARIABLES = Set.of(
+            "topic");
+
+    public static final Set<String> COUPON_API_VARIABLES = Set.of(
+            "pc", "req", "publishAttempts", "redisCount", "redisUsers");
+
+    public static final Set<String> COUPON_CONSUMER_VARIABLES = Set.of(
+            "offset", "redeliveries", "dbCount", "dbUsers");
+
+    public static final Map<String, String> MODEL_ONLY_VARIABLES = Map.of(
+            "seenCount", "잘못된 설계(ReadStock/WriteStock) 전용",
+            "seenDup", "잘못된 설계(ReadStock/WriteStock) 전용",
+            "inFlight", "INSERT 후 오프셋 커밋 전 구간. Kafka 컨슈머 내부 상태라 코드 변수가 없다");
+
+    // ---------------------------------------------------------------- 상수
+
+    public static final Set<String> MEMBER_API_CONSTANTS = Set.of(
+            "Members");
+
+    public static final Set<String> COUPON_API_CONSTANTS = Set.of(
+            "Limit", "Users", "Servers", "MaxPublishAttempts", "AtomicReserve", "CompensateOnAmbiguousFailure");
+
+    public static final Set<String> COUPON_CONSUMER_CONSTANTS = Set.of(
+            "MaxRedelivery", "IdempotentConsumer");
+
+    public static final Map<String, String> MODEL_ONLY_CONSTANTS = Map.of(
+            "InitialIssued", "모델 검사를 한도 근처에서 시작하기 위한 값. 운영에서는 0",
+            "NoUser", "'처리 중인 사용자 없음'. Java 에서는 null");
+
+    // ---------------------------------------------------------------- 불변식 / 성질
+
+    public static final Set<String> MEMBER_API_INVARIANTS = Set.of(
+            "OnlyMembersIssued");
+
+    public static final Set<String> COUPON_API_INVARIANTS = Set.of(
+            "RedisNoOverReserve", "RedisConsistent", "IssuedOnlyIfReserved", "TopicOnlyReserved",
+            "OnlyMembersIssued");
+
+    public static final Set<String> COUPON_CONSUMER_INVARIANTS = Set.of(
+            "NoOverIssuance", "NoDuplicateIssuance", "IssuedMonotonic");
+
+    public static final Map<String, String> MODEL_ONLY_INVARIANTS = Map.of(
+            "TypeOK", "Java 타입 시스템이 보장한다");
+
+    private TlaMapping() {
+    }
+}

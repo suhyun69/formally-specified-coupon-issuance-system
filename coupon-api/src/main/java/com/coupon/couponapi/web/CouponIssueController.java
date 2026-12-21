@@ -1,0 +1,56 @@
+package com.coupon.couponapi.web;
+
+import com.coupon.common.tla.TlaAction;
+import com.coupon.common.tla.TlaConstant;
+import com.coupon.couponapi.issue.CouponIssueService;
+import com.coupon.couponapi.issue.IssueResult;
+import com.coupon.couponapi.reservation.CouponReservationRepository;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/coupons/{couponId}")
+public class CouponIssueController {
+
+    private final CouponIssueService issueService;
+    private final CouponReservationRepository reservations;
+
+    public CouponIssueController(CouponIssueService issueService, CouponReservationRepository reservations) {
+        this.issueService = issueService;
+        this.reservations = reservations;
+    }
+
+    /** 명세 Request(s, u): 사용자 u 의 발급 요청이 서버 s 에 도착. 같은 사용자가 여러 번 보내도 된다. */
+    @TlaAction("Request")
+    @PostMapping("/issue")
+    public ResponseEntity<IssueResponse> request(@PathVariable long couponId,
+                                                 @Valid @RequestBody IssueRequest request) {
+        IssueResult result = issueService.issue(couponId, request.userId());
+        return ResponseEntity.status(result.status())
+                .body(new IssueResponse(couponId, request.userId(), result));
+    }
+
+    /** 명세 변수 redisCount, redisUsers 관찰용. 불변식 RedisNoOverReserve, RedisConsistent 확인에 쓴다. */
+    @GetMapping("/reservation")
+    public ReservationResponse reservation(@PathVariable long couponId) {
+        return new ReservationResponse(couponId, reservations.limit(),
+                reservations.redisCount(couponId), reservations.redisUsersSize(couponId));
+    }
+
+    public record IssueRequest(@TlaConstant("Users") @NotBlank @Size(max = 64) String userId) {
+    }
+
+    public record IssueResponse(long couponId, String userId, IssueResult result) {
+    }
+
+    public record ReservationResponse(long couponId, long limit, long redisCount, long redisUsers) {
+    }
+}

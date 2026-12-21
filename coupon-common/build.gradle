@@ -1,0 +1,12 @@
+plugins {
+    id 'java-library'
+    id 'java-test-fixtures'
+}
+
+dependencies {
+    // 적합성 테스트(TLA+ 명세 <-> 코드 어노테이션 대조)용 공용 테스트 픽스처
+    testFixturesApi 'org.springframework:spring-core'
+    testFixturesApi 'org.assertj:assertj-core'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+}
