@@ -1,6 +1,7 @@
 package com.coupon.consumer.consume;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
@@ -9,8 +10,9 @@ import static org.mockito.Mockito.reset;
 import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.event.CouponTopics;
 import com.coupon.common.tla.TlaInvariant;
-import com.coupon.consumer.domain.CouponStock;
-import com.coupon.consumer.domain.CouponStockRepository;
+import com.coupon.consumer.campaign.CampaignService;
+import com.coupon.consumer.domain.Campaign;
+import com.coupon.consumer.domain.CampaignRepository;
 import com.coupon.consumer.domain.IssuedCouponRepository;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -56,7 +58,10 @@ class CouponIssuedConsumerKafkaTest {
     JsonMapper jsonMapper;
 
     @Autowired
-    CouponStockRepository stockRepository;
+    CampaignRepository campaigns;
+
+    @Autowired
+    CampaignService campaignService;
 
     @Autowired
     CouponIssuedConsumer consumer;
@@ -73,13 +78,14 @@ class CouponIssuedConsumerKafkaTest {
     @TlaInvariant({"NoDuplicateIssuance", "IssuedMonotonic"})
     void 같은_이벤트가_여러_번_발행돼도_한_장만_발급된다() {
         long coupon = 100L;
-        CouponIssuedEvent event = new CouponIssuedEvent(coupon, "u1");
+        startCampaign(coupon, LIMIT, 1);
+        CouponIssuedEvent event = new CouponIssuedEvent(coupon, "u1", 1);
 
         send(event);
         await().atMost(Duration.ofSeconds(30)).until(() -> repository.countByCouponId(coupon) == 1);
         send(event);
         send(event);
-        send(new CouponIssuedEvent(coupon, "u2"));
+        send(new CouponIssuedEvent(coupon, "u2", 1));
 
         await().atMost(Duration.ofSeconds(30)).until(() -> repository.countByCouponId(coupon) == 2);
         // 뒤늦게 처리되는 중복 메시지가 있어도 값이 바뀌지 않는다 (IssuedMonotonic + 중복 없음)
@@ -92,6 +98,7 @@ class CouponIssuedConsumerKafkaTest {
     void INSERT_후_커밋_전에_실패해_재전달돼도_한_장만_발급된다() {
         // 명세 ConsumerCrash: ConsumeAndInsert 는 끝났지만 CommitOffset 전에 실패 -> 같은 메시지 재전달
         long coupon = 200L;
+        startCampaign(coupon, LIMIT, 1);
         AtomicBoolean crashed = new AtomicBoolean(false);
         doAnswer(invocation -> {
             invocation.callRealMethod();
@@ -101,7 +108,7 @@ class CouponIssuedConsumerKafkaTest {
             return null;
         }).when(writer).insert(argThat(e -> e != null && e.couponId() == coupon));
 
-        send(new CouponIssuedEvent(coupon, "u1"));
+        send(new CouponIssuedEvent(coupon, "u1", 1));
 
         await().atMost(Duration.ofSeconds(30)).until(crashed::get);
         await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(10))
@@ -114,11 +121,12 @@ class CouponIssuedConsumerKafkaTest {
         // 명세 RedisDataLoss 뒤의 상황: Redis 가 이미 발급한 자리를 잃어 Limit 보다 많은 서로 다른 회원이
         // 토픽에 들어온다. 여기에 재발행 중복 1,000 건을 섞는다. DbLimitGuard 가 Limit 번째 이후를 거절해야 한다.
         long coupon = 300L;
+        startCampaign(coupon, LIMIT, 1);
         List<CompletableFuture<?>> sends = new ArrayList<>();
         for (int i = 1; i <= LIMIT + 300; i++) {
-            sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i)));
+            sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i, 1)));
             if (i % 10 == 0) {
-                sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i)));
+                sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i, 1)));
             }
         }
         CompletableFuture.allOf(sends.toArray(CompletableFuture[]::new)).join();
@@ -128,8 +136,8 @@ class CouponIssuedConsumerKafkaTest {
         // 남은 메시지가 모두 처리될 때까지 기다린 뒤에도 그대로여야 한다
         await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(15))
                 .until(() -> repository.countByCouponId(coupon) == LIMIT);
-        assertThat(stockRepository.findById(coupon)).get()
-                .extracting(CouponStock::getIssued).isEqualTo(LIMIT);
+        assertThat(campaigns.findById(coupon)).get()
+                .extracting(Campaign::getIssued).isEqualTo(LIMIT);
     }
 
     @Test
@@ -137,9 +145,10 @@ class CouponIssuedConsumerKafkaTest {
     void 여러_컨슈머가_동시에_INSERT_해도_DB_가_한도를_지킨다() throws Exception {
         // 리밸런스 중 같은 쿠폰을 여러 컨슈머가 동시에 처리하는 경우. Redis 유실로 Limit + 500 명이 들어왔다.
         long coupon = 400L;
+        startCampaign(coupon, LIMIT, 1);
         List<Callable<InsertResult>> tasks = new ArrayList<>();
         for (int i = 1; i <= LIMIT + 500; i++) {
-            CouponIssuedEvent event = new CouponIssuedEvent(coupon, "user-" + i);
+            CouponIssuedEvent event = new CouponIssuedEvent(coupon, "user-" + i, 1);
             tasks.add(() -> consumer.consumeAndInsert(event));
             if (i % 20 == 0) {
                 tasks.add(() -> consumer.consumeAndInsert(event)); // 같은 회원의 중복 메시지
@@ -159,8 +168,49 @@ class CouponIssuedConsumerKafkaTest {
 
         assertThat(results.get(InsertResult.INSERTED)).isEqualTo(LIMIT);
         assertThat(repository.countByCouponId(coupon)).isEqualTo(LIMIT);
-        assertThat(stockRepository.findById(coupon)).get()
-                .extracting(CouponStock::getIssued).isEqualTo(LIMIT);
+        assertThat(campaigns.findById(coupon)).get()
+                .extracting(Campaign::getIssued).isEqualTo(LIMIT);
+    }
+
+    @Test
+    @TlaInvariant({"MemberLimit", "NoDuplicateSlot"})
+    void 회원별_한도가_2장이면_재전달과_중복이_섞여도_회원당_2장까지만_발급된다() {
+        // 명세 RedisDataLoss 뒤의 상황: Redis 가 자리를 잃어 같은 (회원, 자리) 가 다시 발행된다.
+        long coupon = 500L;
+        startCampaign(coupon, LIMIT, 2);
+        for (int round = 0; round < 3; round++) {
+            send(new CouponIssuedEvent(coupon, "u1", 1));
+            send(new CouponIssuedEvent(coupon, "u1", 2));
+        }
+        send(new CouponIssuedEvent(coupon, "u2", 1)); // 같은 파티션의 마지막 메시지
+
+        await().atMost(Duration.ofSeconds(30)).until(() -> repository.countByCouponIdAndMemberId(coupon, "u2") == 1);
+        assertThat(repository.countByCouponIdAndMemberId(coupon, "u1")).isEqualTo(2);
+        assertThat(campaigns.findById(coupon)).get().extracting(Campaign::getIssued).isEqualTo(3L);
+    }
+
+    @Test
+    @TlaInvariant("MemberLimit")
+    void 회원별_한도를_벗어난_자리나_시작하지_않은_캠페인의_이벤트는_발급하지_않는다() {
+        long coupon = 600L;
+        startCampaign(coupon, LIMIT, 1);
+        campaigns.saveAndFlush(new Campaign(601L, "시작 전", LIMIT, 1));
+
+        assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(coupon, "u1", 2)))
+                .isInstanceOf(InvalidIssueEventException.class);
+        assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(601L, "u1", 1)))
+                .isInstanceOf(InvalidIssueEventException.class);
+        assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(602L, "u1", 1)))
+                .isInstanceOf(InvalidIssueEventException.class);
+
+        assertThat(repository.countByCouponId(coupon)).isZero();
+        assertThat(repository.countByCouponId(601L)).isZero();
+        assertThat(repository.countByCouponId(602L)).isZero();
+    }
+
+    private void startCampaign(long coupon, long totalLimit, int perMemberLimit) {
+        campaignService.create(coupon, "campaign-" + coupon, totalLimit, perMemberLimit);
+        campaignService.start(coupon);
     }
 
     private void send(CouponIssuedEvent event) {

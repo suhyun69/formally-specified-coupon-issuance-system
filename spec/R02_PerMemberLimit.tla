@@ -11,15 +11,12 @@
 (*   - 재전달된 메시지는 자리가 같으므로 DB 가 중복으로 알아본다.               *)
 (*   - 자리 번호가 PerMemberLimit 까지뿐이라 유니크 제약이 곧 회원별 한도의      *)
 (*     최종 방어선이 된다. Redis 가 데이터를 잃어도 성립한다.                   *)
-(*   PerMemberLimit = 1 이면 자리는 늘 1 번이므로 유니크 제약은                *)
-(*   (coupon_id, member_id) 와 같다. 이것이 현재 구현이다.                    *)
 (*                                                                         *)
 (* R01 과의 관계                                                            *)
 (*   - 총 한도와 회원 여부 확인은 R01 이 다루므로 여기서는 뺐다. 둘은 요청을       *)
 (*     거절하거나 INSERT 를 막기만 하므로, 이것이 없어 더 많은 실행을 허용하는     *)
 (*     이 명세가 안전하면 함께 있을 때도 회원별 한도는 지켜진다.                *)
-(*   - R01 은 회원당 1장을 전제한다. PerMemberLimit > 1 로 운영하려면 R01 도     *)
-(*     자리 단위로 넓혀야 한다.                                              *)
+(*   - 두 한도를 함께 검사하는 모델은 R01_CouponIssuance_Multi*.cfg 다.          *)
 (*                                                                         *)
 (* 설계 선택 상수 (FALSE 는 반례용 잘못된 설계)                                *)
 (*   AtomicReserve  TRUE : 회원의 자리 확인과 선점을 Lua 스크립트 하나로 실행    *)
@@ -30,7 +27,7 @@
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
 CONSTANTS
-    PerMemberLimit,     \* 회원 한 명이 받을 수 있는 최대 수량 (현재 구현은 1)
+    PerMemberLimit,     \* 회원 한 명이 받을 수 있는 최대 수량. 캠페인마다 다르다
     Users,              \* 발급을 요청하는 회원 집합
     Servers,            \* 동시에 요청을 처리하는 coupon-api 워커 집합
     NoUser,             \* "처리 중인 사용자 없음"을 나타내는 모델 값

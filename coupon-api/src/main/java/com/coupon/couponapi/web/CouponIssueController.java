@@ -2,6 +2,8 @@ package com.coupon.couponapi.web;
 
 import com.coupon.common.tla.TlaAction;
 import com.coupon.common.tla.TlaConstant;
+import com.coupon.couponapi.campaign.Campaign;
+import com.coupon.couponapi.campaign.CampaignClient;
 import com.coupon.couponapi.issue.CouponIssueService;
 import com.coupon.couponapi.issue.IssueResult;
 import com.coupon.couponapi.reservation.CouponReservationRepository;
@@ -20,10 +22,13 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/coupons/{couponId}")
 public class CouponIssueController {
 
+    private final CampaignClient campaignClient;
     private final CouponIssueService issueService;
     private final CouponReservationRepository reservations;
 
-    public CouponIssueController(CouponIssueService issueService, CouponReservationRepository reservations) {
+    public CouponIssueController(CampaignClient campaignClient, CouponIssueService issueService,
+                                 CouponReservationRepository reservations) {
+        this.campaignClient = campaignClient;
         this.issueService = issueService;
         this.reservations = reservations;
     }
@@ -38,11 +43,12 @@ public class CouponIssueController {
                 .body(new IssueResponse(couponId, request.userId(), result));
     }
 
-    /** 명세 변수 redisCount, redisUsers 관찰용. 불변식 RedisNoOverReserve, RedisConsistent 확인에 쓴다. */
+    /** 명세 변수 redisCount, redisSlots 관찰용. 불변식 RedisNoOverReserve, RedisConsistent 확인에 쓴다. */
     @GetMapping("/reservation")
     public ReservationResponse reservation(@PathVariable long couponId) {
-        return new ReservationResponse(couponId, reservations.limit(),
-                reservations.redisCount(couponId), reservations.redisUsersSize(couponId));
+        Campaign campaign = campaignClient.getStarted(couponId);
+        return new ReservationResponse(couponId, campaign.totalLimit(), campaign.perMemberLimit(),
+                reservations.redisCount(couponId), reservations.redisSlotsSize(couponId));
     }
 
     public record IssueRequest(@TlaConstant("Users") @NotBlank @Size(max = 64) String userId) {
@@ -51,6 +57,7 @@ public class CouponIssueController {
     public record IssueResponse(long couponId, String userId, IssueResult result) {
     }
 
-    public record ReservationResponse(long couponId, long limit, long redisCount, long redisUsers) {
+    public record ReservationResponse(long couponId, long limit, int perMemberLimit,
+                                      long redisCount, long redisSlots) {
     }
 }

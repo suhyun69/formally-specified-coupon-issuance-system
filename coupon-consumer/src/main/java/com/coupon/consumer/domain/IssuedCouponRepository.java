@@ -12,7 +12,11 @@ public interface IssuedCouponRepository extends JpaRepository<IssuedCoupon, Long
     @TlaVariable("dbCount")
     long countByCouponId(long couponId);
 
-    /** u \in dbUsers */
-    @TlaVariable("dbUsers")
-    boolean existsByCouponIdAndMemberId(long couponId, String memberId);
+    /** 명세의 dbMemberCount[u]. */
+    @TlaVariable("dbMemberCount")
+    long countByCouponIdAndMemberId(long couponId, String memberId);
+
+    /** m \in dbSlots */
+    @TlaVariable("dbSlots")
+    boolean existsByCouponIdAndMemberIdAndSlot(long couponId, String memberId, int slot);
 }

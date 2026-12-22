@@ -13,6 +13,8 @@
 #   ./tlc.sh ambiguous  R01_CouponIssuance_CompensateOnAmbiguous.cfg (반례가 나와야 함)
 #   ./tlc.sh loss       R01_CouponIssuance_RedisDataLoss.cfg         (Redis 유실 + DB 방어선, 통과해야 함)
 #   ./tlc.sh lossnoguard R01_CouponIssuance_RedisDataLossNoDbGuard.cfg (Redis 유실, DB 방어선 없음, 반례가 나와야 함)
+#   ./tlc.sh multi      R01_CouponIssuance_Multi.cfg                 (회원당 2장, 두 한도를 함께 검사, 통과해야 함)
+#   ./tlc.sh multiloss  R01_CouponIssuance_MultiRedisDataLoss.cfg    (회원당 2장 + Redis 유실, 통과해야 함)
 #
 # R02 회원별 한도
 #   ./tlc.sh r02-safe        R02_PerMemberLimit.cfg                       (회원당 1장, 통과해야 함)
@@ -78,6 +80,8 @@ run_r01() {
   local failed=0
   run "$R01.cfg"                            pass      || failed=1
   run "${R01}_FromZero.cfg"                 pass      || failed=1
+  run "${R01}_Multi.cfg"                    pass      || failed=1
+  run "${R01}_MultiRedisDataLoss.cfg"       pass      || failed=1
   run "${R01}_NaiveRedis.cfg"               violation || failed=1
   run "${R01}_NonIdempotentConsumer.cfg"    violation || failed=1
   run "${R01}_CompensateOnAmbiguous.cfg"    violation || failed=1
@@ -113,6 +117,8 @@ case "${1:-all}" in
   ambiguous)   run "${R01}_CompensateOnAmbiguous.cfg" violation ;;
   loss)        run "${R01}_RedisDataLoss.cfg" pass ;;
   lossnoguard) run "${R01}_RedisDataLossNoDbGuard.cfg" violation ;;
+  multi)       run "${R01}_Multi.cfg" pass ;;
+  multiloss)   run "${R01}_MultiRedisDataLoss.cfg" pass ;;
   r02-safe)        run "$R02.cfg" pass ;;
   r02-multi)       run "${R02}_Multi.cfg" pass ;;
   r02-loss)        run "${R02}_RedisDataLoss.cfg" pass ;;
@@ -122,5 +128,5 @@ case "${1:-all}" in
   r01) run_r01 || failed=1; summary $failed ;;
   r02) run_r02 || failed=1; summary $failed ;;
   all) run_r01 || failed=1; run_r02 || failed=1; summary $failed ;;
-  *) echo "usage: $0 [all|r01|r02|safe|fromzero|naive|nonidem|ambiguous|loss|lossnoguard|r02-safe|r02-multi|r02-loss|r02-naive|r02-nonidem|r02-lossnoguard]"; exit 2 ;;
+  *) echo "usage: $0 [all|r01|r02|safe|fromzero|naive|nonidem|ambiguous|loss|lossnoguard|multi|multiloss|r02-safe|r02-multi|r02-loss|r02-naive|r02-nonidem|r02-lossnoguard]"; exit 2 ;;
 esac

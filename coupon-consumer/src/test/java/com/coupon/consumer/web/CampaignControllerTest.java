@@ -1,0 +1,71 @@
+package com.coupon.consumer.web;
+
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.coupon.consumer.campaign.CampaignService;
+import com.coupon.consumer.campaign.CampaignService.CampaignConflictException;
+import com.coupon.consumer.campaign.CampaignService.CampaignNotFoundException;
+import com.coupon.consumer.domain.Campaign;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+@WebMvcTest(CampaignController.class)
+class CampaignControllerTest {
+
+    @Autowired
+    MockMvc mvc;
+
+    @MockitoBean
+    CampaignService service;
+
+    @Test
+    void 캠페인을_만든다() throws Exception {
+        when(service.create(1L, "봄 쿠폰", 100, 2)).thenReturn(new Campaign(1L, "봄 쿠폰", 100, 2));
+        create("{\"couponId\":1,\"name\":\"봄 쿠폰\",\"totalLimit\":100,\"perMemberLimit\":2}", 201);
+    }
+
+    @Test
+    void 잘못된_한도는_400() throws Exception {
+        create("{\"couponId\":1,\"name\":\"c\",\"totalLimit\":0,\"perMemberLimit\":1}", 400);
+        create("{\"couponId\":1,\"name\":\"c\",\"totalLimit\":10,\"perMemberLimit\":0}", 400);
+        create("{\"couponId\":1,\"name\":\"c\",\"totalLimit\":10,\"perMemberLimit\":101}", 400);
+        create("{\"couponId\":1,\"name\":\"c\",\"totalLimit\":10}", 400);
+    }
+
+    @Test
+    void 조회하면_coupon_api_가_쓰는_필드를_돌려준다() throws Exception {
+        when(service.get(1L)).thenReturn(new Campaign(1L, "c", 100, 2));
+        mvc.perform(get("/api/campaigns/1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLimit").value(100))
+                .andExpect(jsonPath("$.perMemberLimit").value(2))
+                .andExpect(jsonPath("$.started").value(false));
+    }
+
+    @Test
+    void 없는_캠페인은_404_이미_시작한_캠페인의_한도_변경은_409() throws Exception {
+        when(service.get(9L)).thenThrow(new CampaignNotFoundException(9L));
+        mvc.perform(get("/api/campaigns/9")).andExpect(status().isNotFound());
+
+        when(service.changeLimits(anyLong(), anyLong(), anyInt())).thenThrow(new CampaignConflictException("started"));
+        mvc.perform(put("/api/campaigns/1/limits").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"totalLimit\":10,\"perMemberLimit\":1}"))
+                .andExpect(status().isConflict());
+    }
+
+    private void create(String body, int expected) throws Exception {
+        mvc.perform(post("/api/campaigns").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().is(expected));
+    }
+}

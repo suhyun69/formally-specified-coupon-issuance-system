@@ -3,16 +3,15 @@ package com.coupon.couponapi.reservation;
 import com.coupon.common.tla.TlaAction;
 import com.coupon.common.tla.TlaConstant;
 import com.coupon.common.tla.TlaVariable;
-import com.coupon.couponapi.config.CouponProperties;
+import com.coupon.couponapi.campaign.Campaign;
 import java.util.List;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Repository;
 
 /**
- * 명세의 Redis 상태 redisCount, redisUsers 와 그 위의 원자 연산.
+ * 명세의 Redis 상태 redisCount, redisSlots 와 그 위의 원자 연산.
  * 키에 {couponId} 해시 태그를 넣어 Redis Cluster 에서도 두 키가 같은 슬롯에 놓이게 한다
  * (Lua 스크립트는 한 슬롯의 키만 다룰 수 있다).
  */
@@ -26,16 +25,9 @@ public class CouponReservationRepository {
             RedisScript.of(new ClassPathResource("scripts/publish_fail_compensate.lua"), Long.class);
 
     private final StringRedisTemplate redis;
-    private final long limit;
 
-    @Autowired
-    public CouponReservationRepository(StringRedisTemplate redis, CouponProperties properties) {
-        this(redis, properties.limit());
-    }
-
-    public CouponReservationRepository(StringRedisTemplate redis, @TlaConstant("Limit") long limit) {
+    public CouponReservationRepository(StringRedisTemplate redis) {
         this.redis = redis;
-        this.limit = limit;
     }
 
     /** 명세의 redisCount 키. */
@@ -44,27 +36,27 @@ public class CouponReservationRepository {
         return "coupon:{" + couponId + "}:count";
     }
 
-    /** 명세의 redisUsers 키. */
-    @TlaVariable("redisUsers")
-    public static String redisUsersKey(long couponId) {
-        return "coupon:{" + couponId + "}:users";
+    /** 명세의 redisSlots 키. */
+    @TlaVariable("redisSlots")
+    public static String redisSlotsKey(long couponId) {
+        return "coupon:{" + couponId + "}:slots";
     }
 
-    /** 명세 ReserveAtomic(s). 중복 확인, 한도 확인, 증가를 Lua 스크립트 하나로 원자 실행한다. */
+    /** 명세 ReserveAtomic(s). 회원별 한도 확인, 총 한도 확인, 증가를 Lua 스크립트 하나로 원자 실행한다. */
     @TlaAction("ReserveAtomic")
-    public ReserveResult reserveAtomic(long couponId, String userId) {
+    public Reservation reserveAtomic(Campaign campaign, String userId) {
         Long code = redis.execute(RESERVE_ATOMIC,
-                List.of(redisUsersKey(couponId), redisCountKey(couponId)),
-                userId, Long.toString(limit));
-        return ReserveResult.fromCode(code);
+                List.of(redisSlotsKey(campaign.couponId()), redisCountKey(campaign.couponId())),
+                userId, Long.toString(campaign.totalLimit()), Integer.toString(campaign.perMemberLimit()));
+        return Reservation.fromCode(code);
     }
 
     /** 명세 PublishFailCompensate(s) 의 Redis 부분. 보상했으면 true. */
     @TlaAction("PublishFailCompensate")
-    public boolean publishFailCompensate(long couponId, String userId) {
+    public boolean publishFailCompensate(long couponId, String userId, int slot) {
         Long removed = redis.execute(PUBLISH_FAIL_COMPENSATE,
-                List.of(redisUsersKey(couponId), redisCountKey(couponId)),
-                userId);
+                List.of(redisSlotsKey(couponId), redisCountKey(couponId)),
+                slotMember(userId, slot));
         return removed != null && removed == 1L;
     }
 
@@ -75,19 +67,20 @@ public class CouponReservationRepository {
         return value == null ? 0L : Long.parseLong(value);
     }
 
-    /** Cardinality(redisUsers). */
-    @TlaVariable("redisUsers")
-    public long redisUsersSize(long couponId) {
-        Long size = redis.opsForSet().size(redisUsersKey(couponId));
+    /** Cardinality(redisSlots). */
+    @TlaVariable("redisSlots")
+    public long redisSlotsSize(long couponId) {
+        Long size = redis.opsForSet().size(redisSlotsKey(couponId));
         return size == null ? 0L : size;
     }
 
-    /** u \in redisUsers. */
-    public boolean isReserved(long couponId, String userId) {
-        return Boolean.TRUE.equals(redis.opsForSet().isMember(redisUsersKey(couponId), userId));
+    /** [user |-> userId, slot |-> slot] \in redisSlots. */
+    public boolean isReserved(long couponId, String userId, int slot) {
+        return Boolean.TRUE.equals(redis.opsForSet().isMember(redisSlotsKey(couponId), slotMember(userId, slot)));
     }
 
-    public long limit() {
-        return limit;
+    /** redisSlots 의 원소. slot 은 숫자뿐이라 userId 에 ':' 가 있어도 다른 원소와 겹치지 않는다. */
+    private static String slotMember(String userId, int slot) {
+        return slot + ":" + userId;
     }
 }

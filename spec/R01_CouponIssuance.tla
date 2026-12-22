@@ -8,16 +8,23 @@
 (* 모델링한 구성 요소                                                        *)
 (*   - member-api   : 발급 요청한 사용자가 유효한 회원인지 검증               *)
 (*   - coupon-api   : 여러 인스턴스(Servers)가 동시에 요청을 처리             *)
-(*   - Redis        : 발급 수량 카운터 + 발급받은 회원 Set (선점/예약)        *)
+(*   - Redis        : 발급 수량 카운터 + 선점된 (회원, 자리) Set              *)
 (*   - Kafka        : 예약 성공 이벤트를 토픽에 발행 (at-least-once)          *)
 (*   - coupon-consumer + DB : 토픽을 소비해 실제 발급 레코드를 저장            *)
+(*                                                                         *)
+(* 캠페인: 캠페인 하나에 쿠폰 한 종이 있고, 이 명세의 인스턴스 하나가 캠페인 하나다. *)
+(* 총 한도(Limit)와 회원별 한도(PerMemberLimit)는 캠페인마다 다르다. 진행 중인 캠페인의 *)
+(* 한도는 바꿀 수 없으므로 상수로 둔다.                                       *)
+(*                                                                         *)
+(* 자리(slot): 회원마다 1..PerMemberLimit 번 자리가 있고 발급 한 장이 한 자리를    *)
+(* 차지한다. 회원별 한도 자체는 R02_PerMemberLimit.tla 가 자세히 다룬다.          *)
 (*                                                                         *)
 (* 설계 선택을 상수로 두어 "안전한 설계"와 "흔한 잘못된 설계"를 같은 명세로   *)
 (* 검사한다. 잘못된 설계에서는 TLC 가 10,001 장 발급 반례를 찾아야 한다.      *)
 (*   AtomicReserve      TRUE : Redis Lua 스크립트로 중복확인+한도확인+증가를  *)
 (*                             한 번에 원자적으로 수행                        *)
 (*                      FALSE: GET 으로 읽고 나중에 INCR (check-then-act)     *)
-(*   IdempotentConsumer TRUE : DB (coupon_id, member_id) 유니크 제약으로      *)
+(*   IdempotentConsumer TRUE : DB (coupon_id, member_id, slot) 유니크 제약으로 *)
 (*                             Kafka 재전달 메시지를 무시                     *)
 (*                      FALSE: 재전달될 때마다 INSERT                         *)
 (*   CompensateOnAmbiguousFailure                                          *)
@@ -25,7 +32,7 @@
 (*                             보상하지 않고 재발행                           *)
 (*                      TRUE : 불확실한 실패도 실패로 보고 Redis 선점을 보상   *)
 (*   DbLimitGuard       TRUE : DB 도 INSERT 트랜잭션 안에서 한도를 다시 확인    *)
-(*                             (coupon_stock 조건부 UPDATE). Redis 가 데이터를 *)
+(*                             (campaign 조건부 UPDATE). Redis 가 데이터를     *)
 (*                             잃어도 DB 가 10,001 번째 INSERT 를 거절한다      *)
 (*                      FALSE: DB 는 Redis 를 통과한 이벤트를 그대로 저장      *)
 (*                                                                         *)
@@ -34,7 +41,8 @@
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
 CONSTANTS
-    Limit,              \* 쿠폰 총 발급 한도 (운영 값 10000)
+    Limit,              \* 캠페인의 총 발급 한도
+    PerMemberLimit,     \* 캠페인의 회원별 한도
     InitialIssued,      \* 모델 시작 시점에 이미(다른 회원에게) 발급된 수량
     Users,              \* 발급을 요청하는 사용자 집합
     Members,            \* 그중 member-api 가 유효하다고 응답하는 회원 집합
@@ -50,6 +58,7 @@ CONSTANTS
 
 ASSUME
     /\ Limit \in Nat \ {0}
+    /\ PerMemberLimit \in Nat \ {0}
     /\ InitialIssued \in 0..Limit
     /\ Members \subseteq Users
     /\ Servers # {}
@@ -62,6 +71,12 @@ ASSUME
     /\ DbLimitGuard \in BOOLEAN
     /\ MaxRedisDataLoss \in Nat
 
+Slots  == 1..PerMemberLimit
+NoSlot == 0
+
+\* 발급 이벤트이자 발급 한 건의 식별자
+Messages == [user : Users, slot : Slots]
+
 PCs == {"idle",        \* 요청 대기
         "checkMember", \* member-api 호출
         "reserve",     \* Redis 선점 시도 (원자 or 읽기 단계)
@@ -73,25 +88,25 @@ VARIABLES
     pc,             \* pc[s]     : 서버 s 의 처리 단계
     req,            \* req[s]    : 서버 s 가 처리 중인 사용자
     seenCount,      \* seenCount[s] : (나이브) GET 으로 읽은 카운터 값
-    seenDup,        \* seenDup[s]   : (나이브) SISMEMBER 로 읽은 중복 여부
+    reqSlot,        \* reqSlot[s] : 선점한 자리 (나이브에서는 읽어 둔 빈 자리)
     publishAttempts,\* publishAttempts[s] : 결과가 불확실하게 끝난 발행 시도 횟수
     \* Redis
     redisCount,     \* 발급(선점)된 쿠폰 수 카운터
-    redisUsers,     \* 선점에 성공한 회원 Set
+    redisSlots,     \* 선점된 (회원, 자리) Set
     redisDataLosses,\* 지금까지 일어난 Redis 데이터 유실 횟수
     \* Kafka
-    topic,          \* 발행된 발급 이벤트(회원 id)의 로그
+    topic,          \* 발행된 발급 이벤트 (회원, 자리) 의 로그
     offset,         \* 컨슈머가 커밋한 오프셋
     inFlight,       \* 컨슈머가 처리했지만 아직 커밋하지 않은 메시지가 있는가
     redeliveries,   \* 지금까지 발생한 재전달 횟수
     \* DB
     dbCount,        \* 발급 테이블의 행 수 (= 실제 발급된 쿠폰 수)
-    dbUsers         \* 발급 테이블에 존재하는 회원 집합
+    dbSlots         \* 발급 테이블에 존재하는 (회원, 자리) 집합
 
-serverVars == <<pc, req, seenCount, seenDup, publishAttempts>>
-redisVars  == <<redisCount, redisUsers, redisDataLosses>>
+serverVars == <<pc, req, seenCount, reqSlot, publishAttempts>>
+redisVars  == <<redisCount, redisSlots, redisDataLosses>>
 kafkaVars  == <<topic, offset, inFlight, redeliveries>>
-dbVars     == <<dbCount, dbUsers>>
+dbVars     == <<dbCount, dbSlots>>
 vars       == <<serverVars, redisVars, kafkaVars, dbVars>>
 
 -----------------------------------------------------------------------------
@@ -99,49 +114,56 @@ TypeOK ==
     /\ pc        \in [Servers -> PCs]
     /\ req       \in [Servers -> Users \cup {NoUser}]
     /\ seenCount \in [Servers -> Nat]
-    /\ seenDup   \in [Servers -> BOOLEAN]
+    /\ reqSlot   \in [Servers -> Slots \cup {NoSlot}]
     /\ publishAttempts \in [Servers -> 0..MaxPublishAttempts]
     /\ redisCount \in Nat
-    /\ redisUsers \subseteq Users
+    /\ redisSlots \subseteq Messages
     /\ redisDataLosses \in 0..MaxRedisDataLoss
-    /\ topic \in Seq(Users)
+    /\ topic \in Seq(Messages)
     /\ offset \in 0..Len(topic)
     /\ inFlight \in BOOLEAN
     /\ redeliveries \in 0..MaxRedelivery
     /\ dbCount \in Nat
-    /\ dbUsers \subseteq Users
+    /\ dbSlots \subseteq Messages
 
 Init ==
     /\ pc        = [s \in Servers |-> "idle"]
     /\ req       = [s \in Servers |-> NoUser]
     /\ seenCount = [s \in Servers |-> 0]
-    /\ seenDup   = [s \in Servers |-> FALSE]
+    /\ reqSlot   = [s \in Servers |-> NoSlot]
     /\ publishAttempts = [s \in Servers |-> 0]
     /\ redisCount = InitialIssued
-    /\ redisUsers = {}
+    /\ redisSlots = {}
     /\ redisDataLosses = 0
     /\ topic = << >>
     /\ offset = 0
     /\ inFlight = FALSE
     /\ redeliveries = 0
     /\ dbCount = InitialIssued
-    /\ dbUsers = {}
+    /\ dbSlots = {}
 
 Finish(s) ==
     /\ pc'        = [pc EXCEPT ![s] = "idle"]
     /\ req'       = [req EXCEPT ![s] = NoUser]
     /\ seenCount' = [seenCount EXCEPT ![s] = 0]
-    /\ seenDup'   = [seenDup EXCEPT ![s] = FALSE]
+    /\ reqSlot'   = [reqSlot EXCEPT ![s] = NoSlot]
     /\ publishAttempts' = [publishAttempts EXCEPT ![s] = 0]
 
+SlotsOf(set, u) == {m.slot : m \in {x \in set : x.user = u}}
+FreeSlots(u)    == Slots \ SlotsOf(redisSlots, u)
+MinOf(S)        == CHOOSE x \in S : \A y \in S : x <= y
+
+\* 서버 s 가 지금 처리 중인 발급 이벤트
+Message(s) == [user |-> req[s], slot |-> reqSlot[s]]
+
 \* Redis 선점 보상 (publish_fail_compensate.lua): SREM 이 실제로 지웠을 때만 DECR 한다.
-\* 그 사이 Redis 가 u 를 잃었으면 아무것도 하지 않는다. 이 조건이 없으면 카운터가 두 번 줄어
+\* 그 사이 Redis 가 이 자리를 잃었으면 아무것도 하지 않는다. 이 조건이 없으면 카운터가 두 번 줄어
 \* RedisConsistent 가 깨진다 (TLC 가 Redis 유실 모델에서 찾은 경우).
-Compensate(u) ==
-    IF u \in redisUsers
-      THEN /\ redisUsers' = redisUsers \ {u}
+Compensate(m) ==
+    IF m \in redisSlots
+      THEN /\ redisSlots' = redisSlots \ {m}
            /\ redisCount' = redisCount - 1
-      ELSE UNCHANGED <<redisUsers, redisCount>>
+      ELSE UNCHANGED <<redisSlots, redisCount>>
 
 -----------------------------------------------------------------------------
 (* coupon-api *)
@@ -151,60 +173,63 @@ Request(s, u) ==
     /\ pc[s] = "idle"
     /\ pc'  = [pc EXCEPT ![s] = "checkMember"]
     /\ req' = [req EXCEPT ![s] = u]
-    /\ UNCHANGED <<seenCount, seenDup, publishAttempts, redisVars, kafkaVars, dbVars>>
+    /\ UNCHANGED <<seenCount, reqSlot, publishAttempts, redisVars, kafkaVars, dbVars>>
 
 \* member-api 로 회원 검증. 회원이 아니면 거절.
 CheckMember(s) ==
     /\ pc[s] = "checkMember"
     /\ IF req[s] \in Members
          THEN /\ pc' = [pc EXCEPT ![s] = "reserve"]
-              /\ UNCHANGED <<req, seenCount, seenDup, publishAttempts>>
+              /\ UNCHANGED <<req, seenCount, reqSlot, publishAttempts>>
          ELSE Finish(s)
     /\ UNCHANGED <<redisVars, kafkaVars, dbVars>>
 
 \* [안전한 설계] Redis Lua 스크립트: 하나의 원자 스텝
-\*   if SISMEMBER(users, u)        -> DUPLICATE
-\*   elseif GET(count) >= limit    -> SOLD_OUT
-\*   else SADD(users, u); INCR(count) -> OK
+\*   if 회원 u 의 빈 자리가 없음    -> MEMBER_LIMIT
+\*   elseif GET(count) >= Limit  -> SOLD_OUT
+\*   else 가장 작은 빈 자리를 SADD; INCR(count) -> OK
 ReserveAtomic(s) ==
     /\ AtomicReserve
     /\ pc[s] = "reserve"
     /\ LET u == req[s] IN
-       IF u \in redisUsers \/ redisCount >= Limit
+       IF FreeSlots(u) = {} \/ redisCount >= Limit
          THEN /\ Finish(s)
               /\ UNCHANGED redisVars
-         ELSE /\ redisUsers' = redisUsers \cup {u}
+         ELSE LET slot == MinOf(FreeSlots(u)) IN
+              /\ redisSlots' = redisSlots \cup {[user |-> u, slot |-> slot]}
               /\ redisCount' = redisCount + 1
+              /\ reqSlot' = [reqSlot EXCEPT ![s] = slot]
               /\ pc' = [pc EXCEPT ![s] = "publish"]
-              /\ UNCHANGED <<req, seenCount, seenDup, publishAttempts, redisDataLosses>>
+              /\ UNCHANGED <<req, seenCount, publishAttempts, redisDataLosses>>
     /\ UNCHANGED <<kafkaVars, dbVars>>
 
-\* [잘못된 설계] 1단계: GET count, SISMEMBER users u 를 각각 읽어 둔다.
+\* [잘못된 설계] 1단계: 카운터와 회원의 빈 자리를 각각 읽어 둔다.
 ReadStock(s) ==
     /\ ~AtomicReserve
     /\ pc[s] = "reserve"
     /\ seenCount' = [seenCount EXCEPT ![s] = redisCount]
-    /\ seenDup'   = [seenDup EXCEPT ![s] = req[s] \in redisUsers]
+    /\ reqSlot'   = [reqSlot EXCEPT ![s] =
+                       IF FreeSlots(req[s]) = {} THEN NoSlot ELSE MinOf(FreeSlots(req[s]))]
     /\ pc'        = [pc EXCEPT ![s] = "write"]
     /\ UNCHANGED <<req, publishAttempts, redisVars, kafkaVars, dbVars>>
 
 \* [잘못된 설계] 2단계: 읽어 둔 (이미 낡았을 수 있는) 값을 근거로 판단하고 INCR / SADD.
 WriteStock(s) ==
     /\ pc[s] = "write"
-    /\ IF seenDup[s] \/ seenCount[s] >= Limit
+    /\ IF reqSlot[s] = NoSlot \/ seenCount[s] >= Limit
          THEN /\ Finish(s)
               /\ UNCHANGED redisVars
-         ELSE /\ redisUsers' = redisUsers \cup {req[s]}
+         ELSE /\ redisSlots' = redisSlots \cup {Message(s)}
               /\ redisCount' = redisCount + 1
               /\ pc' = [pc EXCEPT ![s] = "publish"]
-              /\ UNCHANGED <<req, seenCount, seenDup, publishAttempts, redisDataLosses>>
+              /\ UNCHANGED <<req, seenCount, reqSlot, publishAttempts, redisDataLosses>>
     /\ UNCHANGED <<kafkaVars, dbVars>>
 
 \* Kafka 발행 성공: 브로커 ack 를 받음 (acks=all, 멱등 프로듀서).
 Publish(s) ==
     /\ pc[s] = "publish"
     /\ publishAttempts[s] < MaxPublishAttempts
-    /\ topic' = Append(topic, req[s])
+    /\ topic' = Append(topic, Message(s))
     /\ Finish(s)
     /\ UNCHANGED <<offset, inFlight, redeliveries, redisVars, dbVars>>
 
@@ -215,7 +240,7 @@ Publish(s) ==
 PublishFailCompensate(s) ==
     /\ pc[s] = "publish"
     /\ publishAttempts[s] = 0
-    /\ Compensate(req[s])
+    /\ Compensate(Message(s))
     /\ Finish(s)
     /\ UNCHANGED <<redisDataLosses, kafkaVars, dbVars>>
 
@@ -228,9 +253,9 @@ PublishAmbiguousFailure(s) ==
     /\ pc[s] = "publish"
     /\ publishAttempts[s] < MaxPublishAttempts
     /\ \E written \in BOOLEAN :
-          topic' = IF written THEN Append(topic, req[s]) ELSE topic
+          topic' = IF written THEN Append(topic, Message(s)) ELSE topic
     /\ publishAttempts' = [publishAttempts EXCEPT ![s] = @ + 1]
-    /\ UNCHANGED <<pc, req, seenCount, seenDup, offset, inFlight, redeliveries,
+    /\ UNCHANGED <<pc, req, seenCount, reqSlot, offset, inFlight, redeliveries,
                    redisVars, dbVars>>
 
 \* [잘못된 설계] 불확실한 실패를 확실한 실패처럼 보상한다.
@@ -239,8 +264,8 @@ PublishAmbiguousFailureCompensate(s) ==
     /\ pc[s] = "publish"
     /\ publishAttempts[s] < MaxPublishAttempts
     /\ \E written \in BOOLEAN :
-          topic' = IF written THEN Append(topic, req[s]) ELSE topic
-    /\ Compensate(req[s])
+          topic' = IF written THEN Append(topic, Message(s)) ELSE topic
+    /\ Compensate(Message(s))
     /\ Finish(s)
     /\ UNCHANGED <<redisDataLosses, offset, inFlight, redeliveries, dbVars>>
 
@@ -265,13 +290,13 @@ ServerCrash(s) ==
 (* Redis 장애 *)
 
 \* Redis 가 선점 데이터 일부를 잃는다: AOF 없이 재시작, 비동기 복제 중 장애 조치로 최근 쓰기 유실,
-\* 운영 실수로 키 삭제 등. 잃어버린 회원은 Redis 기준으로 "아직 받지 않은 회원"이 되고
-\* 그 수만큼 카운터도 줄어든다. 즉 이미 발급한 자리가 다시 비어 다른 회원이 가져갈 수 있다.
+\* 운영 실수로 키 삭제 등. 잃어버린 자리는 Redis 기준으로 "아직 비어 있는 자리"가 되고
+\* 그 수만큼 카운터도 줄어든다. 즉 이미 발급한 수량이 다시 비어 다른 요청이 가져갈 수 있다.
 RedisDataLoss ==
     /\ redisDataLosses < MaxRedisDataLoss
-    /\ \E lost \in SUBSET redisUsers :
+    /\ \E lost \in SUBSET redisSlots :
           /\ lost # {}
-          /\ redisUsers' = redisUsers \ lost
+          /\ redisSlots' = redisSlots \ lost
           /\ redisCount' = redisCount - Cardinality(lost)
     /\ redisDataLosses' = redisDataLosses + 1
     /\ UNCHANGED <<serverVars, kafkaVars, dbVars>>
@@ -284,12 +309,12 @@ RedisDataLoss ==
 ConsumeAndInsert ==
     /\ ~inFlight
     /\ offset < Len(topic)
-    /\ LET u == topic[offset + 1] IN
-       IF IdempotentConsumer /\ u \in dbUsers
+    /\ LET m == topic[offset + 1] IN
+       IF IdempotentConsumer /\ m \in dbSlots
          THEN UNCHANGED dbVars                    \* 유니크 제약 위반 -> 무시
        ELSE IF DbLimitGuard /\ dbCount >= Limit
          THEN UNCHANGED dbVars                    \* DB 한도 초과 -> 트랜잭션 롤백, 발급 거절
-         ELSE /\ dbUsers' = dbUsers \cup {u}
+         ELSE /\ dbSlots' = dbSlots \cup {m}
               /\ dbCount' = dbCount + 1
     /\ inFlight' = TRUE
     /\ UNCHANGED <<topic, offset, redeliveries, serverVars, redisVars>>
@@ -345,32 +370,37 @@ NoOverIssuance == dbCount <= Limit
 \* Redis 선점 카운터도 한도를 넘지 않는다.
 RedisNoOverReserve == redisCount <= Limit
 
-\* 같은 회원에게 두 번 발급되지 않는다 (DB 행 수 = 이전 발급분 + 서로 다른 회원 수).
-NoDuplicateIssuance == dbCount = InitialIssued + Cardinality(dbUsers)
+\* 한 자리로 두 장이 발급되지 않는다 (DB 행 수 = 이전 발급분 + 서로 다른 자리 수).
+NoDuplicateIssuance == dbCount = InitialIssued + Cardinality(dbSlots)
 
-\* DB 에 발급된 회원은 반드시 Redis 에서 선점에 성공한 회원이다.
-\* Redis 가 데이터를 잃으면 성립하지 않는다(잃어버린 회원은 DB 에만 남는다). 그래서 유실이 없었던
+\* 어떤 회원도 PerMemberLimit 장보다 많이 받지 않는다 (R02). 행마다 자리가 다르다는
+\* NoDuplicateIssuance 와 함께 성립해야 실제 장수의 한도가 된다.
+MemberLimit == \A u \in Users : Cardinality(SlotsOf(dbSlots, u)) <= PerMemberLimit
+
+\* DB 에 발급된 자리는 반드시 Redis 에서 선점된 자리다.
+\* Redis 가 데이터를 잃으면 성립하지 않는다(잃어버린 자리는 DB 에만 남는다). 그래서 유실이 없었던
 \* 동안에만 요구한다. 유실이 있어도 NoOverIssuance 는 DbLimitGuard 가 지킨다.
-IssuedOnlyIfReserved == redisDataLosses = 0 => dbUsers \subseteq redisUsers
+IssuedOnlyIfReserved == redisDataLosses = 0 => dbSlots \subseteq redisSlots
 
-\* Redis 카운터와 회원 Set 이 일치한다.
-RedisConsistent == redisCount = InitialIssued + Cardinality(redisUsers)
+\* Redis 카운터와 선점된 자리 Set 이 일치한다.
+RedisConsistent == redisCount = InitialIssued + Cardinality(redisSlots)
 
 \* 회원이 아닌 사용자에게는 발급되지 않는다.
-OnlyMembersIssued == dbUsers \subseteq Members
+OnlyMembersIssued == \A m \in dbSlots : m.user \in Members
 
 Safety ==
     /\ NoOverIssuance
     /\ RedisNoOverReserve
     /\ NoDuplicateIssuance
+    /\ MemberLimit
     /\ IssuedOnlyIfReserved
     /\ RedisConsistent
     /\ OnlyMembersIssued
 
 \* 위 성질을 귀납적으로 지탱하는 보조 불변식:
-\* 토픽에 들어간 메시지는 모두 선점에 성공한 회원의 것이다. (Redis 유실이 없었던 동안)
+\* 토픽에 들어간 메시지는 모두 선점된 자리의 것이다. (Redis 유실이 없었던 동안)
 TopicOnlyReserved ==
-    redisDataLosses = 0 => \A i \in 1..Len(topic) : topic[i] \in redisUsers
+    redisDataLosses = 0 => \A i \in 1..Len(topic) : topic[i] \in redisSlots
 
 \* 발급 수는 단조 증가한다 (발급된 쿠폰이 회수되지 않는다).
 IssuedMonotonic == [][dbCount' >= dbCount]_dbCount

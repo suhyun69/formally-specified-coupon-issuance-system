@@ -3,6 +3,7 @@ package com.coupon.couponapi.reservation;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.coupon.common.tla.TlaInvariant;
+import com.coupon.couponapi.campaign.Campaign;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -49,7 +50,7 @@ class ReserveAtomicRedisTest {
         connectionFactory.start();
         redis = new StringRedisTemplate(connectionFactory);
         redis.afterPropertiesSet();
-        reservations = new CouponReservationRepository(redis, LIMIT);
+        reservations = new CouponReservationRepository(redis);
     }
 
     @AfterAll
@@ -69,65 +70,68 @@ class ReserveAtomicRedisTest {
     @TlaInvariant({"RedisNoOverReserve", "RedisConsistent"})
     void 회원_10_500명이_동시에_요청해도_정확히_10_000명만_선점한다() throws Exception {
         long coupon = 1L;
+        Campaign campaign = new Campaign(coupon, LIMIT, 1);
         List<String> users = new ArrayList<>();
         for (int i = 1; i <= 10_500; i++) {
             users.add("user-" + i);
         }
 
-        Map<ReserveResult, Long> results = runConcurrently(users, u -> reservations.reserveAtomic(coupon, u));
+        Map<ReserveResult, Long> results = runConcurrently(users, u -> reservations.reserveAtomic(campaign, u).result());
 
         assertThat(results.get(ReserveResult.OK)).isEqualTo(LIMIT);
         assertThat(results.get(ReserveResult.SOLD_OUT)).isEqualTo(500L);
         // RedisNoOverReserve: redisCount <= Limit
         assertThat(reservations.redisCount(coupon)).isEqualTo(LIMIT);
-        // RedisConsistent: redisCount = InitialIssued(0) + Cardinality(redisUsers)
-        assertThat(reservations.redisUsersSize(coupon)).isEqualTo(reservations.redisCount(coupon));
+        // RedisConsistent: redisCount = InitialIssued(0) + Cardinality(redisSlots)
+        assertThat(reservations.redisSlotsSize(coupon)).isEqualTo(reservations.redisCount(coupon));
     }
 
     @Test
-    @TlaInvariant({"RedisNoOverReserve", "RedisConsistent"})
+    @TlaInvariant({"RedisNoOverReserve", "RedisConsistent", "SlotExclusive"})
     void 같은_회원이_동시에_여러_번_요청해도_한_번만_선점한다() throws Exception {
         long coupon = 2L;
+        Campaign campaign = new Campaign(coupon, LIMIT, 1);
         List<String> sameUser = java.util.Collections.nCopies(200, "user-1");
 
-        Map<ReserveResult, Long> results = runConcurrently(sameUser, u -> reservations.reserveAtomic(coupon, u));
+        Map<ReserveResult, Long> results = runConcurrently(sameUser, u -> reservations.reserveAtomic(campaign, u).result());
 
         assertThat(results.get(ReserveResult.OK)).isEqualTo(1L);
-        assertThat(results.get(ReserveResult.DUPLICATE)).isEqualTo(199L);
+        assertThat(results.get(ReserveResult.MEMBER_LIMIT)).isEqualTo(199L);
         assertThat(reservations.redisCount(coupon)).isEqualTo(1L);
-        assertThat(reservations.redisUsersSize(coupon)).isEqualTo(1L);
+        assertThat(reservations.redisSlotsSize(coupon)).isEqualTo(1L);
     }
 
     @Test
     @TlaInvariant("RedisConsistent")
     void PublishFailCompensate_는_선점_하나만_되돌리고_두_번_실행해도_한_번만_줄인다() {
         long coupon = 3L;
-        assertThat(reservations.reserveAtomic(coupon, "user-1")).isEqualTo(ReserveResult.OK);
-        assertThat(reservations.reserveAtomic(coupon, "user-2")).isEqualTo(ReserveResult.OK);
+        Campaign campaign = new Campaign(coupon, LIMIT, 1);
+        assertThat(reservations.reserveAtomic(campaign, "user-1")).isEqualTo(Reservation.ok(1));
+        assertThat(reservations.reserveAtomic(campaign, "user-2")).isEqualTo(Reservation.ok(1));
 
-        assertThat(reservations.publishFailCompensate(coupon, "user-1")).isTrue();
-        assertThat(reservations.publishFailCompensate(coupon, "user-1")).isFalse();
+        assertThat(reservations.publishFailCompensate(coupon, "user-1", 1)).isTrue();
+        assertThat(reservations.publishFailCompensate(coupon, "user-1", 1)).isFalse();
 
         assertThat(reservations.redisCount(coupon)).isEqualTo(1L);
-        assertThat(reservations.isReserved(coupon, "user-1")).isFalse();
-        assertThat(reservations.isReserved(coupon, "user-2")).isTrue();
+        assertThat(reservations.isReserved(coupon, "user-1", 1)).isFalse();
+        assertThat(reservations.isReserved(coupon, "user-2", 1)).isTrue();
         // 보상한 뒤에는 같은 회원이 다시 선점할 수 있다
-        assertThat(reservations.reserveAtomic(coupon, "user-1")).isEqualTo(ReserveResult.OK);
+        assertThat(reservations.reserveAtomic(campaign, "user-1")).isEqualTo(Reservation.ok(1));
     }
 
     @Test
     @TlaInvariant("RedisNoOverReserve")
     void 매진_직전_보상과_선점이_섞여도_한도를_넘지_않는다() throws Exception {
         long coupon = 4L;
-        CouponReservationRepository small = new CouponReservationRepository(redis, 3);
+        Campaign campaign = new Campaign(coupon, 3, 1);
         List<Callable<Object>> tasks = new ArrayList<>();
         for (int i = 1; i <= 300; i++) {
             String u = "user-" + i;
             tasks.add(() -> {
-                if (small.reserveAtomic(coupon, u) == ReserveResult.OK && u.hashCode() % 2 == 0) {
-                    small.publishFailCompensate(coupon, u);
+                if (reservations.reserveAtomic(campaign, u).result() == ReserveResult.OK && u.hashCode() % 2 == 0) {
+                    reservations.publishFailCompensate(coupon, u, 1);
                 }
-                long count = small.redisCount(coupon);
+                long count = reservations.redisCount(coupon);
                 assertThat(count).isLessThanOrEqualTo(3L);
                 return null;
             });
@@ -140,8 +144,54 @@ class ReserveAtomicRedisTest {
         } finally {
             pool.shutdown();
         }
-        assertThat(small.redisCount(coupon)).isLessThanOrEqualTo(3L);
-        assertThat(small.redisUsersSize(coupon)).isEqualTo(small.redisCount(coupon));
+        assertThat(reservations.redisCount(coupon)).isLessThanOrEqualTo(3L);
+        assertThat(reservations.redisSlotsSize(coupon)).isEqualTo(reservations.redisCount(coupon));
+    }
+
+    @Test
+    @TlaInvariant({"SlotExclusive", "RedisConsistent"})
+    void 회원별_한도가_3장이면_동시에_요청해도_서로_다른_자리_3개만_선점한다() throws Exception {
+        long coupon = 5L;
+        Campaign campaign = new Campaign(coupon, LIMIT, 3);
+        ExecutorService pool = Executors.newFixedThreadPool(64);
+        List<Integer> slots = new ArrayList<>();
+        try {
+            List<Callable<Reservation>> tasks =
+                    java.util.Collections.nCopies(200, () -> reservations.reserveAtomic(campaign, "user-1"));
+            for (Future<Reservation> f : pool.invokeAll(tasks)) {
+                if (f.get().result() == ReserveResult.OK) {
+                    slots.add(f.get().slot());
+                }
+            }
+        } finally {
+            pool.shutdown();
+        }
+        assertThat(slots).containsExactlyInAnyOrder(1, 2, 3);
+        assertThat(reservations.redisCount(coupon)).isEqualTo(3L);
+        assertThat(reservations.redisSlotsSize(coupon)).isEqualTo(3L);
+    }
+
+    @Test
+    void 보상한_자리는_그_회원이_다시_선점한다() {
+        Campaign campaign = new Campaign(6L, LIMIT, 2);
+        assertThat(reservations.reserveAtomic(campaign, "user-1")).isEqualTo(Reservation.ok(1));
+        assertThat(reservations.reserveAtomic(campaign, "user-1")).isEqualTo(Reservation.ok(2));
+        assertThat(reservations.reserveAtomic(campaign, "user-1")).isEqualTo(Reservation.MEMBER_LIMIT);
+
+        assertThat(reservations.publishFailCompensate(6L, "user-1", 1)).isTrue();
+
+        assertThat(reservations.reserveAtomic(campaign, "user-1")).isEqualTo(Reservation.ok(1));
+    }
+
+    @Test
+    void 캠페인마다_총_한도가_따로_적용된다() {
+        Campaign one = new Campaign(7L, 1, 1);
+        Campaign two = new Campaign(8L, 2, 1);
+        assertThat(reservations.reserveAtomic(one, "user-1").result()).isEqualTo(ReserveResult.OK);
+        assertThat(reservations.reserveAtomic(one, "user-2").result()).isEqualTo(ReserveResult.SOLD_OUT);
+        assertThat(reservations.reserveAtomic(two, "user-1").result()).isEqualTo(ReserveResult.OK);
+        assertThat(reservations.reserveAtomic(two, "user-2").result()).isEqualTo(ReserveResult.OK);
+        assertThat(reservations.reserveAtomic(two, "user-3").result()).isEqualTo(ReserveResult.SOLD_OUT);
     }
 
     private static Map<ReserveResult, Long> runConcurrently(List<String> users,

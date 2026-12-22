@@ -13,12 +13,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * spec/R01_CouponIssuance.tla 와 spec/R01_CouponIssuance.cfg 를 읽어 상수·변수·액션·불변식 이름을 뽑는다.
+ * R01, R02 명세(.tla)와 기준 모델(.cfg)을 읽어 상수·변수·액션·불변식 이름을 뽑고 하나로 합친다.
+ * 두 명세에서 이름이 같으면 뜻도 같다.
  * 코드 쪽 이름이 명세와 어긋나면 적합성 테스트가 실패하도록 하기 위한 최소한의 파서다.
  */
 public final class TlaSpec {
 
-    public static final String MODULE = "R01_CouponIssuance";
+    public static final List<String> MODULES = List.of("R01_CouponIssuance", "R02_PerMemberLimit");
 
     private static final Pattern IDENT = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
     private static final Pattern DEFINITION = Pattern.compile("^([A-Za-z][A-Za-z0-9_]*)(\\([^)]*\\))?\\s*==");
@@ -40,7 +41,22 @@ public final class TlaSpec {
 
     public static TlaSpec load() {
         Path dir = specDir();
-        return parse(read(dir.resolve(MODULE + ".tla")), read(dir.resolve(MODULE + ".cfg")));
+        return MODULES.stream()
+                .map(module -> parse(read(dir.resolve(module + ".tla")), read(dir.resolve(module + ".cfg"))))
+                .reduce(TlaSpec::merge)
+                .orElseThrow();
+    }
+
+    private TlaSpec merge(TlaSpec other) {
+        return new TlaSpec(union(constants, other.constants), union(variables, other.variables),
+                union(definitions, other.definitions), union(actions, other.actions),
+                union(invariants, other.invariants));
+    }
+
+    private static Set<String> union(Set<String> a, Set<String> b) {
+        Set<String> all = new LinkedHashSet<>(a);
+        all.addAll(b);
+        return all;
     }
 
     static TlaSpec parse(String tla, String cfg) {
@@ -119,7 +135,7 @@ public final class TlaSpec {
         return actions;
     }
 
-    /** R01_CouponIssuance.cfg 가 검사하는 불변식·시간 성질 이름들. */
+    /** 기준 모델(R01, R02 의 .cfg)이 검사하는 불변식·시간 성질 이름들. */
     public Set<String> invariants() {
         return invariants;
     }
@@ -156,12 +172,12 @@ public final class TlaSpec {
         Path dir = Path.of("").toAbsolutePath();
         while (dir != null) {
             Path candidate = dir.resolve("spec");
-            if (Files.exists(candidate.resolve(MODULE + ".tla"))) {
+            if (Files.exists(candidate.resolve(MODULES.getFirst() + ".tla"))) {
                 return candidate;
             }
             dir = dir.getParent();
         }
-        throw new IllegalStateException("spec/" + MODULE + ".tla 를 찾을 수 없습니다");
+        throw new IllegalStateException("spec/" + MODULES.getFirst() + ".tla 를 찾을 수 없습니다");
     }
 
     private static String read(Path path) {

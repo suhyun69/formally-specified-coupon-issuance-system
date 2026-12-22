@@ -11,19 +11,23 @@ import org.springframework.validation.annotation.Validated;
 
 /**
  * coupon-api 설정. 명세 상수 중 운영 값으로 정해지는 것들이 여기 있다.
+ * 총 한도와 회원별 한도는 설정이 아니라 캠페인마다 정한다 (CampaignClient).
  *
- * @param limit     명세의 Limit. 쿠폰 한 종의 총 발급 한도
- * @param memberApi member-api 호출 설정 (CheckMember)
- * @param publish   Kafka 발행 설정 (Publish*)
- * @param topic     coupon-issued 토픽 생성 설정
+ * @param campaignApi 캠페인 조회 설정 (coupon-consumer)
+ * @param memberApi   member-api 호출 설정 (CheckMember)
+ * @param publish     Kafka 발행 설정 (Publish*)
+ * @param topic       coupon-issued 토픽 생성 설정
  */
 @Validated
 @ConfigurationProperties("coupon")
 public record CouponProperties(
-        @TlaConstant("Limit") @Positive long limit,
+        @Valid @NotNull CampaignApi campaignApi,
         @Valid @NotNull MemberApi memberApi,
         @Valid @NotNull Publish publish,
         @Valid @NotNull Topic topic) {
+
+    public record CampaignApi(@NotBlank String baseUrl, @NotNull Duration timeout) {
+    }
 
     public record MemberApi(@NotBlank String baseUrl, @NotNull Duration timeout) {
     }

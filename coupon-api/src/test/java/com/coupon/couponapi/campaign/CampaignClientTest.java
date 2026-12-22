@@ -1,0 +1,83 @@
+package com.coupon.couponapi.campaign;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.coupon.couponapi.campaign.CampaignClient.CampaignApiUnavailableException;
+import com.coupon.couponapi.campaign.CampaignClient.CampaignNotFoundException;
+import com.coupon.couponapi.campaign.CampaignClient.CampaignNotStartedException;
+import com.coupon.couponapi.config.CouponProperties;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** 시작한 캠페인만 캐시하는지 실제 HTTP 응답으로 확인한다. */
+class CampaignClientTest {
+
+    private final AtomicInteger calls = new AtomicInteger();
+    private volatile int status = 200;
+    private volatile String body = "";
+    private HttpServer server;
+    private CampaignClient client;
+
+    @BeforeEach
+    void start() throws Exception {
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/api/campaigns/1", exchange -> {
+            calls.incrementAndGet();
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        String url = "http://" + server.getAddress().getAddress().getHostAddress() + ":" + server.getAddress().getPort();
+        client = new CampaignClient(new CouponProperties(
+                new CouponProperties.CampaignApi(url, Duration.ofSeconds(2)),
+                new CouponProperties.MemberApi(url, Duration.ofSeconds(2)),
+                new CouponProperties.Publish(1, Duration.ofSeconds(1)),
+                new CouponProperties.Topic(1, (short) 1)));
+    }
+
+    @AfterEach
+    void stop() {
+        server.stop(0);
+    }
+
+    @Test
+    void 시작한_캠페인은_한_번만_조회한다() {
+        body = campaign(100, 2, true);
+        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2));
+        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2));
+        assertThat(calls).hasValue(1);
+    }
+
+    @Test
+    void 시작_전_캠페인은_캐시하지_않아_바뀐_한도를_읽는다() {
+        body = campaign(100, 1, false);
+        assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignNotStartedException.class);
+
+        body = campaign(200, 3, true);
+        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 200, 3));
+    }
+
+    @Test
+    void 없는_캠페인과_조회_장애를_구분한다() {
+        status = 404;
+        assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignNotFoundException.class);
+        status = 500;
+        assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignApiUnavailableException.class);
+    }
+
+    private static String campaign(long totalLimit, int perMemberLimit, boolean started) {
+        return "{\"couponId\":1,\"name\":\"c\",\"totalLimit\":" + totalLimit + ",\"perMemberLimit\":" + perMemberLimit
+                + ",\"started\":" + started + "}";
+    }
+}

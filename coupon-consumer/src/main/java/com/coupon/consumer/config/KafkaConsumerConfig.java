@@ -2,6 +2,7 @@ package com.coupon.consumer.config;
 
 import com.coupon.common.event.CouponTopics;
 import com.coupon.common.tla.TlaConstant;
+import com.coupon.consumer.consume.InvalidIssueEventException;
 import java.time.Duration;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.common.TopicPartition;
@@ -34,8 +35,8 @@ public class KafkaConsumerConfig {
                 (record, ex) -> new TopicPartition(CouponTopics.COUPON_ISSUED_DLT, -1));
         DefaultErrorHandler handler = new DefaultErrorHandler(recoverer,
                 new FixedBackOff(interval.toMillis(), maxRedelivery));
-        // 형식이 잘못된 메시지는 다시 받아도 소용없다.
-        handler.addNotRetryableExceptions(JacksonException.class);
+        // 형식이나 내용이 잘못된 메시지는 다시 받아도 소용없다.
+        handler.addNotRetryableExceptions(JacksonException.class, InvalidIssueEventException.class);
         return handler;
     }
 

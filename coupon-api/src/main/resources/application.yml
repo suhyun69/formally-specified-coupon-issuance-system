@@ -23,8 +23,10 @@ spring:
         delivery.timeout.ms: 10000
 
 coupon:
-  # 명세의 Limit
-  limit: 10000
+  # 캠페인의 총 한도와 회원별 한도를 읽는 곳 (coupon-consumer)
+  campaign-api:
+    base-url: http://localhost:8082
+    timeout: 2s
   member-api:
     base-url: http://localhost:8081
     timeout: 2s

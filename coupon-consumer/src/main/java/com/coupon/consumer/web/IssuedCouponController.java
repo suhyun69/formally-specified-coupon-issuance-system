@@ -1,7 +1,7 @@
 package com.coupon.consumer.web;
 
-import com.coupon.consumer.domain.CouponStock;
-import com.coupon.consumer.domain.CouponStockRepository;
+import com.coupon.consumer.domain.Campaign;
+import com.coupon.consumer.domain.CampaignRepository;
 import com.coupon.consumer.domain.IssuedCouponRepository;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -13,25 +13,36 @@ import org.springframework.web.bind.annotation.RestController;
 public class IssuedCouponController {
 
     private final IssuedCouponRepository repository;
-    private final CouponStockRepository stockRepository;
+    private final CampaignRepository campaignRepository;
 
-    public IssuedCouponController(IssuedCouponRepository repository, CouponStockRepository stockRepository) {
+    public IssuedCouponController(IssuedCouponRepository repository, CampaignRepository campaignRepository) {
         this.repository = repository;
-        this.stockRepository = stockRepository;
+        this.campaignRepository = campaignRepository;
     }
 
     /**
      * 명세 변수 dbCount 관찰용. 불변식 NoOverIssuance (dbCount <= Limit) 확인에 쓴다.
-     * dbLimit, stockIssued 는 아직 이벤트가 없어 coupon_stock 행이 없으면 null 이다.
+     * 캠페인이 없으면 dbLimit, campaignIssued 는 null 이다.
      */
     @GetMapping("/{couponId}/count")
     public IssuedCountResponse count(@PathVariable long couponId) {
-        CouponStock stock = stockRepository.findById(couponId).orElse(null);
+        Campaign campaign = campaignRepository.findById(couponId).orElse(null);
         return new IssuedCountResponse(couponId, repository.countByCouponId(couponId),
-                stock == null ? null : stock.getIssueLimit(),
-                stock == null ? null : stock.getIssued());
+                campaign == null ? null : campaign.getTotalLimit(),
+                campaign == null ? null : campaign.getIssued());
     }
 
-    public record IssuedCountResponse(long couponId, long dbCount, Long dbLimit, Long stockIssued) {
+    /** 회원별 발급 수. 명세 변수 dbMemberCount[u] 이며 불변식 MemberLimit 확인에도 쓴다. */
+    @GetMapping("/{couponId}/members/{memberId}/count")
+    public MemberCountResponse memberCount(@PathVariable long couponId, @PathVariable String memberId) {
+        Integer perMemberLimit = campaignRepository.findById(couponId).map(Campaign::getPerMemberLimit).orElse(null);
+        return new MemberCountResponse(couponId, memberId,
+                repository.countByCouponIdAndMemberId(couponId, memberId), perMemberLimit);
+    }
+
+    public record IssuedCountResponse(long couponId, long dbCount, Long dbLimit, Long campaignIssued) {
+    }
+
+    public record MemberCountResponse(long couponId, String memberId, long issued, Integer perMemberLimit) {
     }
 }

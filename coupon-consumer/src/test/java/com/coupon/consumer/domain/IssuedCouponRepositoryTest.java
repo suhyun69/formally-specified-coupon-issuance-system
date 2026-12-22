@@ -16,21 +16,31 @@ class IssuedCouponRepositoryTest {
     IssuedCouponRepository repository;
 
     @Test
-    @TlaInvariant("NoDuplicateIssuance")
-    void 같은_쿠폰을_같은_회원에게_두_번_저장할_수_없다() {
-        repository.saveAndFlush(new IssuedCoupon(1L, "u1"));
+    @TlaInvariant({"NoDuplicateIssuance", "NoDuplicateSlot"})
+    void 같은_회원의_같은_자리를_두_번_저장할_수_없다() {
+        repository.saveAndFlush(new IssuedCoupon(1L, "u1", 1));
 
-        assertThatThrownBy(() -> repository.saveAndFlush(new IssuedCoupon(1L, "u1")))
+        assertThatThrownBy(() -> repository.saveAndFlush(new IssuedCoupon(1L, "u1", 1)))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
     void 다른_쿠폰이면_같은_회원도_저장할_수_있다() {
-        repository.saveAndFlush(new IssuedCoupon(1L, "u2"));
-        repository.saveAndFlush(new IssuedCoupon(2L, "u2"));
+        repository.saveAndFlush(new IssuedCoupon(1L, "u2", 1));
+        repository.saveAndFlush(new IssuedCoupon(2L, "u2", 1));
 
         assertThat(repository.countByCouponId(1L)).isEqualTo(1);
         assertThat(repository.countByCouponId(2L)).isEqualTo(1);
-        assertThat(repository.existsByCouponIdAndMemberId(2L, "u2")).isTrue();
+        assertThat(repository.existsByCouponIdAndMemberIdAndSlot(2L, "u2", 1)).isTrue();
+    }
+
+    @Test
+    void 같은_회원도_자리가_다르면_저장하고_회원별로_센다() {
+        repository.saveAndFlush(new IssuedCoupon(1L, "u3", 1));
+        repository.saveAndFlush(new IssuedCoupon(1L, "u3", 2));
+        repository.saveAndFlush(new IssuedCoupon(1L, "u4", 1));
+
+        assertThat(repository.countByCouponIdAndMemberId(1L, "u3")).isEqualTo(2);
+        assertThat(repository.countByCouponIdAndMemberId(1L, "u4")).isEqualTo(1);
     }
 }

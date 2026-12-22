@@ -1,0 +1,61 @@
+package com.coupon.consumer.campaign;
+
+import com.coupon.consumer.domain.Campaign;
+import com.coupon.consumer.domain.CampaignRepository;
+import java.time.Instant;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 캠페인 등록, 시작 전 한도 변경, 시작. 시작한 캠페인의 한도는 바꿀 수 없다. */
+@Service
+public class CampaignService {
+
+    private final CampaignRepository repository;
+
+    public CampaignService(CampaignRepository repository) {
+        this.repository = repository;
+    }
+
+    @Transactional
+    public Campaign create(long couponId, String name, long totalLimit, int perMemberLimit) {
+        try {
+            return repository.saveAndFlush(new Campaign(couponId, name, totalLimit, perMemberLimit));
+        } catch (DataIntegrityViolationException e) {
+            throw new CampaignConflictException("이미 있는 캠페인입니다: " + couponId);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public Campaign get(long couponId) {
+        return repository.findById(couponId).orElseThrow(() -> new CampaignNotFoundException(couponId));
+    }
+
+    @Transactional
+    public Campaign changeLimits(long couponId, long totalLimit, int perMemberLimit) {
+        if (repository.changeLimitsIfNotStarted(couponId, totalLimit, perMemberLimit) == 0) {
+            get(couponId); // 없으면 CampaignNotFoundException
+            throw new CampaignConflictException("이미 시작한 캠페인의 한도는 바꿀 수 없습니다: " + couponId);
+        }
+        return get(couponId);
+    }
+
+    /** 이미 시작한 캠페인이면 아무것도 바꾸지 않는다. */
+    @Transactional
+    public Campaign start(long couponId) {
+        repository.startIfNotStarted(couponId, Instant.now());
+        return get(couponId);
+    }
+
+    public static class CampaignNotFoundException extends RuntimeException {
+        public CampaignNotFoundException(long couponId) {
+            super("없는 캠페인입니다: " + couponId);
+        }
+    }
+
+    public static class CampaignConflictException extends RuntimeException {
+        public CampaignConflictException(String message) {
+            super(message);
+        }
+    }
+}

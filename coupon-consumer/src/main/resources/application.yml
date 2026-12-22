@@ -29,9 +29,6 @@ spring:
       ack-mode: manual_immediate
 
 coupon:
-  # 명세의 Limit. 쿠폰의 첫 이벤트를 처리할 때 coupon_stock.issue_limit 으로 저장되고 그 뒤로는 그 행이 기준이다.
-  # coupon-api 의 coupon.limit 과 같은 값이어야 한다.
-  limit: 10000
   consumer:
     # 명세의 MaxRedelivery. 처리 실패 시 같은 메시지를 다시 받는 횟수. 다 쓰면 DLT 로 보낸다(발급되지 않음).
     max-redelivery: 5

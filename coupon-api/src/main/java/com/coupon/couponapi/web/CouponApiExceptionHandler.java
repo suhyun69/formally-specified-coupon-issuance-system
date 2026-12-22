@@ -1,5 +1,8 @@
 package com.coupon.couponapi.web;
 
+import com.coupon.couponapi.campaign.CampaignClient.CampaignApiUnavailableException;
+import com.coupon.couponapi.campaign.CampaignClient.CampaignNotFoundException;
+import com.coupon.couponapi.campaign.CampaignClient.CampaignNotStartedException;
 import com.coupon.couponapi.member.MemberClient.MemberApiUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,6 +20,22 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class CouponApiExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(CouponApiExceptionHandler.class);
+
+    @ExceptionHandler(CampaignNotFoundException.class)
+    public ProblemDetail campaignNotFound(CampaignNotFoundException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
+    }
+
+    @ExceptionHandler(CampaignNotStartedException.class)
+    public ProblemDetail campaignNotStarted(CampaignNotStartedException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+
+    @ExceptionHandler(CampaignApiUnavailableException.class)
+    public ProblemDetail campaignApiUnavailable(CampaignApiUnavailableException e) {
+        log.warn("캠페인 조회 실패", e);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "캠페인 정보를 확인할 수 없습니다");
+    }
 
     @ExceptionHandler(MemberApiUnavailableException.class)
     public ProblemDetail memberApiUnavailable(MemberApiUnavailableException e) {

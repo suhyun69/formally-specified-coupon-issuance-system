@@ -8,15 +8,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 
 @DataJpaTest
-class CouponStockRepositoryTest {
+class CampaignRepositoryTest {
 
     @Autowired
-    CouponStockRepository repository;
+    CampaignRepository repository;
 
     @Test
     @TlaInvariant("NoOverIssuance")
     void 조건부_UPDATE_는_한도에서_멈춘다() {
-        repository.saveAndFlush(new CouponStock(1L, 3));
+        repository.saveAndFlush(new Campaign(1L, "c", 3, 1));
 
         assertThat(repository.incrementIfAvailable(1L)).isEqualTo(1);
         assertThat(repository.incrementIfAvailable(1L)).isEqualTo(1);
@@ -24,7 +24,7 @@ class CouponStockRepositoryTest {
         assertThat(repository.incrementIfAvailable(1L)).isZero();
         assertThat(repository.incrementIfAvailable(1L)).isZero();
 
-        assertThat(repository.findById(1L)).get().extracting(CouponStock::getIssued).isEqualTo(3L);
+        assertThat(repository.findById(1L)).get().extracting(Campaign::getIssued).isEqualTo(3L);
     }
 
     @Test

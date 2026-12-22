@@ -7,6 +7,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.coupon.couponapi.campaign.CampaignClient;
+import com.coupon.couponapi.campaign.CampaignClient.CampaignApiUnavailableException;
+import com.coupon.couponapi.campaign.CampaignClient.CampaignNotFoundException;
+import com.coupon.couponapi.campaign.CampaignClient.CampaignNotStartedException;
 import com.coupon.couponapi.issue.CouponIssueService;
 import com.coupon.couponapi.issue.IssueResult;
 import com.coupon.couponapi.member.MemberClient.MemberApiUnavailableException;
@@ -25,6 +29,9 @@ class CouponIssueControllerTest {
     MockMvc mvc;
 
     @MockitoBean
+    CampaignClient campaignClient;
+
+    @MockitoBean
     CouponIssueService issueService;
 
     @MockitoBean
@@ -35,7 +42,7 @@ class CouponIssueControllerTest {
         expect(IssueResult.ISSUED, 202);
         expect(IssueResult.PUBLISH_PENDING, 202);
         expect(IssueResult.NOT_MEMBER, 403);
-        expect(IssueResult.DUPLICATE, 409);
+        expect(IssueResult.MEMBER_LIMIT, 409);
         expect(IssueResult.SOLD_OUT, 409);
         expect(IssueResult.FAILED, 503);
     }
@@ -44,6 +51,18 @@ class CouponIssueControllerTest {
     void member_api_장애는_503() throws Exception {
         when(issueService.issue(anyLong(), anyString()))
                 .thenThrow(new MemberApiUnavailableException(new RuntimeException("down")));
+        issue().andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void 진행_중이_아닌_캠페인() throws Exception {
+        when(issueService.issue(anyLong(), anyString())).thenThrow(new CampaignNotFoundException(1L));
+        issue().andExpect(status().isNotFound());
+        org.mockito.Mockito.reset(issueService);
+        when(issueService.issue(anyLong(), anyString())).thenThrow(new CampaignNotStartedException(1L));
+        issue().andExpect(status().isConflict());
+        org.mockito.Mockito.reset(issueService);
+        when(issueService.issue(anyLong(), anyString())).thenThrow(new CampaignApiUnavailableException(null));
         issue().andExpect(status().isServiceUnavailable());
     }
 

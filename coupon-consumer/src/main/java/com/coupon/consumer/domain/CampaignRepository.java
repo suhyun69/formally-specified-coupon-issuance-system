@@ -1,0 +1,40 @@
+package com.coupon.consumer.domain;
+
+import com.coupon.common.tla.TlaConstant;
+import java.time.Instant;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+public interface CampaignRepository extends JpaRepository<Campaign, Long> {
+
+    /**
+     * 명세 ConsumeAndInsert 의 "DbLimitGuard /\ dbCount >= Limit" 판정.
+     * 조건과 증가가 UPDATE 한 문장이라 DB 행 잠금 아래에서 원자적으로 실행된다.
+     *
+     * @return 1 이면 자리가 있어 issued 를 올림, 0 이면 한도에 닿음
+     */
+    @TlaConstant(value = "DbLimitGuard", modelValue = "TRUE")
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Campaign c set c.issued = c.issued + 1 "
+            + "where c.couponId = :couponId and c.issued < c.totalLimit")
+    int incrementIfAvailable(@Param("couponId") long couponId);
+
+    /**
+     * 시작하지 않은 캠페인의 한도만 바꾼다. 시작 여부 확인과 변경이 UPDATE 한 문장이라,
+     * start 와 동시에 실행돼도 시작한 뒤에 한도가 바뀌는 일은 없다.
+     *
+     * @return 0 이면 캠페인이 없거나 이미 시작함
+     */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Campaign c set c.totalLimit = :totalLimit, c.perMemberLimit = :perMemberLimit "
+            + "where c.couponId = :couponId and c.startedAt is null")
+    int changeLimitsIfNotStarted(@Param("couponId") long couponId, @Param("totalLimit") long totalLimit,
+                                 @Param("perMemberLimit") int perMemberLimit);
+
+    /** @return 0 이면 캠페인이 없거나 이미 시작함 */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Campaign c set c.startedAt = :now where c.couponId = :couponId and c.startedAt is null")
+    int startIfNotStarted(@Param("couponId") long couponId, @Param("now") Instant now);
+}

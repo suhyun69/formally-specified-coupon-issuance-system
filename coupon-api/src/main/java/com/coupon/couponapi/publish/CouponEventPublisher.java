@@ -42,7 +42,7 @@ public class CouponEventPublisher {
         this.ackTimeout = properties.publish().ackTimeout();
     }
 
-    /** 명세 Publish(s) 시도: 성공하면 topic' = Append(topic, req[s]). */
+    /** 명세 Publish(s) 시도: 성공하면 topic' = Append(topic, Message(s)). */
     @TlaAction("Publish")
     public PublishOutcome publish(@TlaVariable("topic") CouponIssuedEvent event) {
         String payload;

@@ -2,7 +2,7 @@ package com.coupon.consumer.consume;
 
 import com.coupon.common.event.CouponIssuedEvent;
 
-/** coupon_stock 이 한도에 닿아 INSERT 트랜잭션을 롤백할 때 던진다. */
+/** campaign.issued 가 총 한도에 닿아 INSERT 트랜잭션을 롤백할 때 던진다. */
 public class DbLimitReachedException extends RuntimeException {
 
     public DbLimitReachedException(CouponIssuedEvent event) {

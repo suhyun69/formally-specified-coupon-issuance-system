@@ -12,8 +12,8 @@ public enum IssueResult {
     ISSUED(HttpStatus.ACCEPTED),
     /** CheckMember(s) 거절: req[s] \notin Members. */
     NOT_MEMBER(HttpStatus.FORBIDDEN),
-    /** ReserveAtomic(s): u \in redisUsers. */
-    DUPLICATE(HttpStatus.CONFLICT),
+    /** ReserveAtomic(s): FreeSlots(u) = {}. 회원별 한도만큼 이미 받음(선점함). */
+    MEMBER_LIMIT(HttpStatus.CONFLICT),
     /** ReserveAtomic(s): redisCount >= Limit. */
     SOLD_OUT(HttpStatus.CONFLICT),
     /** PublishFailCompensate(s): 확실한 발행 실패, 선점을 되돌림. 다시 요청할 수 있다. */

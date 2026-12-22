@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. R02(회원별 한도)는 [맨 아래](#r02-회원별-한도)에 따로 정리했습니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. R02(회원별 한도)에만 있는 이름은 [맨 아래](#r02-회원별-한도)에 정리했습니다. 대조 테스트는 두 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -22,7 +22,7 @@
 | `PublishFailCompensate(s)` | coupon-api | `CouponIssueService#publishFailCompensate`, `CouponReservationRepository#publishFailCompensate` + `scripts/publish_fail_compensate.lua` |
 | `PublishAmbiguousFailure(s)` | coupon-api | `CouponIssueService#publishAmbiguousFailure`, `IssueProcess#recordAmbiguousFailure` |
 | `PublishGiveUp(s)` | coupon-api | `CouponIssueService#publishGiveUp` |
-| `ConsumeAndInsert` | coupon-consumer | `CouponIssuedConsumer#consumeAndInsert`, `IssuedCouponWriter#insert` (INSERT + `CouponStockRepository#incrementIfAvailable`을 한 트랜잭션에서 실행) |
+| `ConsumeAndInsert` | coupon-consumer | `CouponIssuedConsumer#consumeAndInsert`, `IssuedCouponWriter#insert` (INSERT + `CampaignRepository#incrementIfAvailable`을 한 트랜잭션에서 실행) |
 | `CommitOffset` | coupon-consumer | `CouponIssuedConsumer#commitOffset` (`Acknowledgment#acknowledge`) |
 | `ReadStock(s)`, `WriteStock(s)` | 모델 전용 | 잘못된 설계(`AtomicReserve = FALSE`)의 반례용 |
 | `PublishAmbiguousFailureCompensate(s)` | 모델 전용 | 잘못된 설계(`CompensateOnAmbiguousFailure = TRUE`)의 반례용 |
@@ -30,17 +30,17 @@
 | `ConsumerCrash` | 모델 전용 | 커밋 전 컨슈머 종료. 리스너가 예외를 던지면 `DefaultErrorHandler`가 같은 메시지를 다시 전달합니다 |
 | `RedisDataLoss` | 모델 전용 | Redis가 선점 데이터를 잃는 장애. AOF 없는 재시작, 장애 조치 중 복제 지연, 키 삭제 등이 해당합니다. `scripts/verify-no-over-issuance.sh`의 `REDIS_LOSS_USERS`로 실제로 일으켜 볼 수 있습니다 |
 
-명세의 `Compensate(u)`는 액션이 아니라 보상 액션들이 쓰는 공용 정의입니다. `publish_fail_compensate.lua`가 이것을 구현합니다. `SREM`이 실제로 지웠을 때만 `DECR`하는 조건이 핵심인데, 이 조건이 없으면 Redis 유실 뒤 카운터가 두 번 줄어듭니다(TLC가 찾은 경우).
+명세의 `Compensate(m)`는 액션이 아니라 보상 액션들이 쓰는 공용 정의입니다. `publish_fail_compensate.lua`가 이것을 구현합니다. `SREM`이 실제로 지웠을 때만 `DECR`하는 조건이 핵심인데, 이 조건이 없으면 Redis 유실 뒤 카운터가 두 번 줄어듭니다(TLC가 찾은 경우).
 
 ### `ConsumeAndInsert`의 판정 순서 (`IssuedCouponWriter#insert`)
 
 | 순서 | 명세 | 코드 | 결과 |
 |---|---|---|---|
-| 1 | `IdempotentConsumer /\ u \in dbUsers` | `issued_coupon` INSERT가 유니크 제약 위반 → 롤백 | `DUPLICATE_IGNORED` |
-| 2 | `DbLimitGuard /\ dbCount >= Limit` | `coupon_stock` 조건부 UPDATE가 0행 → `DbLimitReachedException` → 롤백 | `REJECTED_BY_DB_LIMIT` |
+| 1 | `IdempotentConsumer /\ m \in dbSlots` | `issued_coupon` INSERT가 유니크 제약 위반 → 롤백 | `DUPLICATE_IGNORED` |
+| 2 | `DbLimitGuard /\ dbCount >= Limit` | `campaign` 조건부 UPDATE가 0행 → `DbLimitReachedException` → 롤백 | `REJECTED_BY_DB_LIMIT` |
 | 3 | 그 밖 | 커밋 | `INSERTED` |
 
-`REJECTED_BY_DB_LIMIT`은 Redis만으로는 나올 수 없는 결과입니다. 이 결과가 나왔다면 Redis 유실이나 한도 설정 불일치 같은 사고가 있었다는 뜻이고, 그래서 `ERROR` 로그를 남깁니다. 이때 그 회원은 coupon-api에서 `ISSUED` 응답을 받았지만 쿠폰은 받지 못합니다.
+`REJECTED_BY_DB_LIMIT`은 Redis만으로는 나올 수 없는 결과입니다. 이 결과가 나왔다면 Redis 유실 같은 사고가 있었다는 뜻이고, 그래서 `ERROR` 로그를 남깁니다. 이때 그 회원은 coupon-api에서 `ISSUED` 응답을 받았지만 쿠폰은 받지 못합니다.
 
 ### 발행 결과별 갈래 (`CouponIssueService#publishUntilDone`)
 
@@ -60,15 +60,16 @@
 |---|---|---|
 | `pc` | coupon-api | `IssueProcess.pc` (`Phase`: `idle`, `checkMember`, `reserve`, `publish`) |
 | `req` | coupon-api | `IssueProcess.req` (`NoUser`이면 `null`) |
+| `reqSlot` | coupon-api | `IssueProcess.reqSlot` (`NoSlot`이면 0) |
 | `publishAttempts` | coupon-api | `IssueProcess.publishAttempts` |
 | `redisCount` | coupon-api | Redis 키 `coupon:{id}:count` (`CouponReservationRepository#redisCountKey`, `#redisCount`) |
-| `redisUsers` | coupon-api | Redis 키 `coupon:{id}:users` (`#redisUsersKey`, `#redisUsersSize`) |
+| `redisSlots` | coupon-api | Redis 키 `coupon:{id}:slots`, 원소는 `slot:userId` (`#redisSlotsKey`, `#redisSlotsSize`) |
 | `topic` | common | Kafka 토픽 `coupon-issued` (`CouponTopics.COUPON_ISSUED`), 원소는 `CouponIssuedEvent` |
 | `offset` | coupon-consumer | 컨슈머 그룹 `coupon-consumer`의 커밋 오프셋 (`Acknowledgment`) |
 | `redeliveries` | coupon-consumer | `KafkaHeaders.DELIVERY_ATTEMPT` |
-| `dbCount` | coupon-consumer | `IssuedCouponRepository#countByCouponId`, `coupon_stock.issued` (`CouponStock#getIssued`) |
-| `dbUsers` | coupon-consumer | 테이블 `issued_coupon` (`IssuedCoupon`), `#existsByCouponIdAndMemberId` |
-| `seenCount`, `seenDup` | 모델 전용 | 잘못된 설계(`ReadStock`/`WriteStock`) 전용 |
+| `dbCount` | coupon-consumer | `IssuedCouponRepository#countByCouponId`, `campaign.issued` (`Campaign#getIssued`) |
+| `dbSlots` | coupon-consumer | 테이블 `issued_coupon` (`IssuedCoupon`), `#existsByCouponIdAndMemberIdAndSlot` |
+| `seenCount` | 모델 전용 | 잘못된 설계(`ReadStock`/`WriteStock`) 전용 |
 | `inFlight` | 모델 전용 | INSERT 후 오프셋 커밋 전 구간. Kafka 컨슈머 내부 상태입니다 |
 | `redisDataLosses` | 모델 전용 | 장애 주입 횟수를 세는 모델 변수입니다 |
 
@@ -76,30 +77,32 @@
 
 | 명세 상수 | cfg 값 | 코드 / 설정 |
 |---|---|---|
-| `Limit` | 10000 | coupon-api: `coupon.limit` (`CouponProperties#limit`). coupon-consumer: `coupon.limit`, 쿠폰의 첫 이벤트 때 `coupon_stock.issue_limit`으로 저장되며 그 뒤로는 이 행이 기준입니다 |
+| `Limit` | 10000 | 캠페인의 `total_limit`. 원본은 coupon-consumer의 `campaign` 테이블이고, coupon-api는 `CampaignClient`로 읽습니다 |
+| `PerMemberLimit` | 1, 2 | 캠페인의 `per_member_limit`. 원본과 읽는 방법은 `Limit`과 같습니다 |
 | `Users` | 모델 값 | 요청 본문 `userId` (`IssueRequest#userId`) |
 | `Members` | 모델 값 | member-api의 `member` 테이블 (`Member`) |
 | `Servers` | 모델 값 | `CouponIssueService`를 동시에 실행하는 coupon-api 인스턴스와 요청 스레드 |
 | `MaxPublishAttempts` | 2 (운영 3) | `coupon.publish.max-attempts` |
 | `MaxRedelivery` | 2 (운영 5) | `coupon.consumer.max-redelivery` |
 | `AtomicReserve` | `TRUE` | `CouponReservationRepository` (Lua 원자 선점) |
-| `IdempotentConsumer` | `TRUE` | `IssuedCoupon`의 유니크 제약 `uk_issued_coupon_coupon_member` |
+| `IdempotentConsumer` | `TRUE` | `IssuedCoupon`의 유니크 제약 `uk_issued_coupon_coupon_member_slot` |
 | `CompensateOnAmbiguousFailure` | `FALSE` | `CouponEventPublisher#classify` (모르면 불확실한 실패로 분류) |
-| `DbLimitGuard` | `TRUE` | `CouponStock`, `CouponStockRepository#incrementIfAvailable` |
+| `DbLimitGuard` | `TRUE` | `Campaign`, `CampaignRepository#incrementIfAvailable` |
 | `MaxRedisDataLoss` | 0 (유실 모델 1) | 모델 전용. 장애 주입 범위입니다. 운영에서는 Redis 유실이 몇 번이든 일어날 수 있다고 봅니다 |
 | `InitialIssued` | 9997 | 모델 전용. 모델 검사를 한도 근처에서 시작하기 위한 값이고, 운영에서는 0입니다 |
 | `NoUser` | 모델 값 | 모델 전용. Java에서는 `null`입니다 |
 
-명세는 쿠폰 한 종을 다룹니다. 구현은 `couponId`별로 Redis 키, Kafka 파티션 키, DB 행을 나누므로 쿠폰마다 명세의 인스턴스가 하나씩 있는 구조입니다.
+명세의 인스턴스 하나가 캠페인 하나(쿠폰 한 종)입니다. 구현은 `couponId`별로 Redis 키, Kafka 파티션 키, DB 행을 나누므로 캠페인마다 명세의 인스턴스가 하나씩 있는 구조입니다. 명세가 두 한도를 상수로 두는 전제는 `CampaignRepository#changeLimitsIfNotStarted`가 지킵니다(`CampaignServiceTest`). 시작하지 않은 캠페인의 요청은 `Request`로 받아들이지 않습니다(`CampaignClient#getStarted`).
 
 ## 불변식과 성질
 
 | 명세 | 확인하는 테스트 |
 |---|---|
-| `NoOverIssuance` | `CouponIssuedConsumerKafkaTest`: Redis가 한도보다 많은 회원을 통과시킨 상황, 동시 INSERT 10,500건 이상. `CouponStockRepositoryTest`, `ConsumeAndInsertTest`, `scripts/verify-no-over-issuance.sh` |
+| `NoOverIssuance` | `CouponIssuedConsumerKafkaTest`: Redis가 한도보다 많은 회원을 통과시킨 상황, 동시 INSERT 10,500건 이상. `CampaignRepositoryTest`, `ConsumeAndInsertTest`, `scripts/verify-no-over-issuance.sh` |
 | `RedisNoOverReserve` | `ReserveAtomicRedisTest`: 실제 Redis에 회원 10,500명이 동시에 요청 |
 | `RedisConsistent` | `ReserveAtomicRedisTest`, `CouponIssueServiceTest` |
 | `NoDuplicateIssuance` | `IssuedCouponRepositoryTest`, `ConsumeAndInsertTest`, `CouponIssuedConsumerKafkaTest` |
+| `MemberLimit` | 아래 R02 참고 |
 | `IssuedOnlyIfReserved` | `CouponIssueServiceTest`. Redis 유실이 없었던 동안만 요구합니다 |
 | `TopicOnlyReserved` | `CouponIssueServiceTest`. Redis 유실이 없었던 동안만 요구합니다 |
 | `OnlyMembersIssued` | `CouponIssueServiceTest`, `MemberApiTest` |
@@ -109,9 +112,9 @@
 `NoOverIssuance`는 두 방어선이 지킵니다.
 
 1. **Redis (평소의 선착순 판정):** 아래 세 성질이 합쳐져 한도를 지킵니다. Redis가 데이터를 잃으면 둘째 줄이 깨집니다.
-   - `dbCount = Cardinality(dbUsers)`: `NoDuplicateIssuance`
-   - `dbUsers ⊆ topic의 회원 ⊆ redisUsers`: `IssuedOnlyIfReserved`, `TopicOnlyReserved`
-   - `Cardinality(redisUsers) ≤ Limit`: `RedisNoOverReserve`, `RedisConsistent`
+   - `dbCount = Cardinality(dbSlots)`: `NoDuplicateIssuance`
+   - `dbSlots ⊆ topic의 메시지 ⊆ redisSlots`: `IssuedOnlyIfReserved`, `TopicOnlyReserved`
+   - `Cardinality(redisSlots) ≤ Limit`: `RedisNoOverReserve`, `RedisConsistent`
 2. **DB (최종 방어선):** `DbLimitGuard`가 INSERT 트랜잭션 안에서 `dbCount < Limit`일 때만 커밋합니다. Redis 상태와 무관하게 성립합니다.
 
 `R01_CouponIssuance_RedisDataLossNoDbGuard.cfg`는 2번이 없으면 Redis 유실만으로 10,001장이 발급된다는 것을 반례로 보여 줍니다.
@@ -120,18 +123,17 @@
 
 명세: [`spec/R02_PerMemberLimit.tla`](../spec/R02_PerMemberLimit.tla), 기준 모델: [`spec/R02_PerMemberLimit.cfg`](../spec/R02_PerMemberLimit.cfg)
 
-현재 구현은 `PerMemberLimit = 1`인 경우입니다. 자리 번호(slot)가 늘 1이므로 코드에는 slot이 없습니다. 아래 대응은 문서로만 관리하며, 명세 대조 테스트는 아직 R01만 검사합니다.
+R01에도 있는 이름은 뜻이 같습니다. 다만 R01의 `redisSlots`, `dbSlots`는 (회원, 자리)의 집합이고, R02에서는 회원별 자리 집합입니다. R02에만 있는 이름은 다음과 같습니다.
 
-| R02 명세 | 코드 (`PerMemberLimit = 1`) |
+| R02 명세 | 코드 |
 |---|---|
-| `redisSlots[u] = {1}` | Redis 키 `coupon:{id}:users`에 회원이 있음 |
-| `ReserveAtomic(s)`의 `FreeSlots(u) = {}` | `reserve_atomic.lua`의 `SISMEMBER` → `DUPLICATE` |
-| `dbSlots[u]`, `dbMemberCount[u]` | `issued_coupon`에서 그 회원의 행 |
-| `DbMemberGuard` | 유니크 제약 `uk_issued_coupon_coupon_member` |
+| `dbMemberCount[u]` | `IssuedCouponRepository#countByCouponIdAndMemberId` |
+| `DbMemberGuard` | 유니크 제약 `uk_issued_coupon_coupon_member_slot`과 자리 번호 확인(`IssuedCouponWriter#insert`) |
 | `ReadSlot(s)`, `WriteSlot(s)` | 모델 전용. 잘못된 설계(`AtomicReserve = FALSE`)의 반례용 |
-| 그 밖의 액션 | R01의 같은 이름과 같음 |
 
 | 성질 | 확인하는 테스트 |
 |---|---|
-| `MemberLimit`, `NoDuplicateSlot` | `IssuedCouponRepositoryTest`, `ConsumeAndInsertTest`, `CouponIssuedConsumerKafkaTest` |
-| `SlotExclusive` | `ReserveAtomicRedisTest`: 같은 회원이 동시에 200번 요청해도 한 번만 선점 |
+| `MemberLimit`, `NoDuplicateSlot` | `CouponIssuedConsumerKafkaTest`: 회원당 2장에서 재전달과 중복, 한도를 벗어난 자리. `IssuedCouponRepositoryTest`, `scripts/verify-no-over-issuance.sh` |
+| `SlotExclusive` | `ReserveAtomicRedisTest`: 같은 회원이 동시에 200번 요청해도 서로 다른 자리만 한도까지 선점 |
+
+시작한 캠페인이 없거나 자리 번호가 한도를 벗어난 이벤트(`InvalidIssueEventException`)는 명세의 `Messages`에 없는 값입니다. 발급하지 않고 바로 DLT로 보냅니다.

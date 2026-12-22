@@ -19,10 +19,9 @@ class ConsumeAndInsertTest {
 
     private final IssuedCouponWriter writer = mock(IssuedCouponWriter.class);
     private final IssuedCouponRepository repository = mock(IssuedCouponRepository.class);
-    private final CouponStockService stockService = mock(CouponStockService.class);
     private final CouponIssuedConsumer consumer =
-            new CouponIssuedConsumer(writer, repository, stockService, JsonMapper.builder().build());
-    private final CouponIssuedEvent event = new CouponIssuedEvent(1L, "u1");
+            new CouponIssuedConsumer(writer, repository, JsonMapper.builder().build());
+    private final CouponIssuedEvent event = new CouponIssuedEvent(1L, "u1", 1);
 
     @Test
     void 새_회원이면_INSERT_한다() {
@@ -36,14 +35,13 @@ class ConsumeAndInsertTest {
         doThrow(new DbLimitReachedException(event)).when(writer).insert(event);
 
         assertThat(consumer.consumeAndInsert(event)).isEqualTo(InsertResult.REJECTED_BY_DB_LIMIT);
-        verify(stockService).ensureStock(1L);
     }
 
     @Test
     @TlaInvariant("NoDuplicateIssuance")
-    void 이미_있는_회원이면_유니크_제약_위반을_무시한다() {
+    void 이미_발급된_자리면_유니크_제약_위반을_무시한다() {
         doThrow(new DataIntegrityViolationException("dup")).when(writer).insert(event);
-        when(repository.existsByCouponIdAndMemberId(1L, "u1")).thenReturn(true);
+        when(repository.existsByCouponIdAndMemberIdAndSlot(1L, "u1", 1)).thenReturn(true);
 
         assertThat(consumer.consumeAndInsert(event)).isEqualTo(InsertResult.DUPLICATE_IGNORED);
     }
@@ -51,7 +49,7 @@ class ConsumeAndInsertTest {
     @Test
     void 다른_무결성_오류는_삼키지_않고_재전달되게_한다() {
         doThrow(new DataIntegrityViolationException("other")).when(writer).insert(event);
-        when(repository.existsByCouponIdAndMemberId(1L, "u1")).thenReturn(false);
+        when(repository.existsByCouponIdAndMemberIdAndSlot(1L, "u1", 1)).thenReturn(false);
 
         assertThatThrownBy(() -> consumer.consumeAndInsert(event)).isInstanceOf(DataIntegrityViolationException.class);
     }
@@ -60,7 +58,7 @@ class ConsumeAndInsertTest {
     void INSERT_가_끝난_뒤에만_커밋한다() {
         Acknowledgment ack = mock(Acknowledgment.class);
         consumer.onMessage(new org.apache.kafka.clients.consumer.ConsumerRecord<>("coupon-issued", 0, 0L, "1",
-                "{\"couponId\":1,\"userId\":\"u1\"}"), ack, 1);
+                "{\"couponId\":1,\"userId\":\"u1\",\"slot\":1}"), ack, 1);
 
         org.mockito.InOrder order = org.mockito.Mockito.inOrder(writer, ack);
         order.verify(writer).insert(event);

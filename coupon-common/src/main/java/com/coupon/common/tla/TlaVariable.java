@@ -7,7 +7,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 이 필드/메서드/파라미터/타입이 spec/R01_CouponIssuance.tla 의 어떤 상태 변수(VARIABLES)에 대응하는지 표시한다.
+ * 이 필드/메서드/파라미터/타입이 명세(spec/R01_CouponIssuance.tla, spec/R02_PerMemberLimit.tla)의 어떤 상태 변수(VARIABLES)에 대응하는지 표시한다.
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
