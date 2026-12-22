@@ -1,9 +1,9 @@
--- TLA+: PublishFailCompensate(s)  (spec/R01_CouponIssuance.tla, R02_5_RequestRetry.tla)
+-- TLA+: PublishFailCompensate(s)  (spec/R01_CouponIssuance.tla, R03_Idempotency.tla)
 --   redisSlots' = redisSlots \ {m}
 --   redisCount' = redisCount - 1
 -- 이 요청이 선점했고 재사용된 적이 없는 자리("0:requestId")일 때만 지우고 DECR 한다.
 --   - 재사용됐으면("1:requestId") 다른 서버가 같은 자리로 이미 발행했을 수 있으므로 지우지 않는다
---     (R02_5_RequestRetry_CompensateReplayed.cfg 가 반례를 보여 준다).
+--     (R03_Idempotency_CompensateReplayed.cfg 가 반례를 보여 준다).
 --   - 그 사이 Redis 가 이 자리를 잃었으면 지울 것이 없다. 이때도 DECR 하면 카운터가 두 번 줄어
 --     RedisConsistent 가 깨진다 (TLC 가 Redis 유실 모델에서 찾은 경우).
 --

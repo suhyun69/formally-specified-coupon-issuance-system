@@ -29,7 +29,7 @@ import org.springframework.stereotype.Service;
  *                                         -> PublishGiveUp               (이미 발행됐을 수 있어 선점을 유지한 채 포기)
  * </pre>
  *
- * 같은 요청 ID 로 다시 요청하면 앞서 선점한 자리를 재사용해 같은 메시지를 다시 발행한다 (R02.5).
+ * 같은 요청 ID 로 다시 요청하면 앞서 선점한 자리를 재사용해 같은 메시지를 다시 발행한다 (R03).
  * 앞선 요청이 발행 전에 죽었으면 이때 발급되고, 이미 발행됐으면 coupon-consumer 가 중복을 무시한다.
  */
 @Service

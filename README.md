@@ -41,7 +41,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 |---|---|---|
 | R01 총 발급 한도 보장 | [`R01_CouponIssuance.tla`](spec/R01_CouponIssuance.tla) | `NoOverIssuance` |
 | R02 회원별 한도 보장. 동시에 여러 번 요청해도 회원별 한도 준수 | [`R02_PerMemberLimit.tla`](spec/R02_PerMemberLimit.tla) | `MemberLimit` |
-| R02.5 재시도 중복 발급 방지. 같은 요청을 몇 번 다시 보내도 한 장만 발급 | [`R02_5_RequestRetry.tla`](spec/R02_5_RequestRetry.tla) | `OneIssuePerRequest` |
+| R03 멱등성. 동일 요청 재시도로 추가 발급되지 않음 | [`R03_Idempotency.tla`](spec/R03_Idempotency.tla) | `OneIssuePerRequest` |
 
 ### R01 총 발급 한도
 
@@ -78,18 +78,18 @@ R02만 실행하려면 `./spec/tlc.sh r02`를 씁니다. 모델마다 몇 초 �
 
 회원마다 1번부터 회원별 한도까지 자리(slot)가 있고, 발급 한 장이 한 자리를 차지합니다. 재전달된 메시지는 자리가 같으므로 새 발급과 구분됩니다.
 
-### R02.5 재시도 중복 발급 방지
+### R03 멱등성
 
 | 모델 | 설계 | 결과 |
 |---|---|---|
-| `R02_5_RequestRetry.cfg` | 안전한 설계. 회원 2명, 총 3장, 회원당 2장, 재시도 포함 요청 4번 | 통과 (약 30초) |
-| `R02_5_RequestRetry_Concurrent.cfg` | 안전한 설계. 같은 회원의 요청과 재시도를 서버 3대가 동시에 처리 | 통과 (약 1분 30초) |
-| `R02_5_RequestRetry_RedisDataLoss.cfg` | 안전한 설계 + Redis가 선점과 요청 ID를 잃는 장애 | 통과 (약 20초) |
-| `R02_5_RequestRetry_NoRequestId.cfg` | 요청 ID를 확인하지 않음 | 같은 요청으로 2장 반례 |
-| `R02_5_RequestRetry_CompensateReplayed.cfg` | 재시도가 재사용한 자리를 보상 | 발행된 쿠폰의 자리가 비는 반례 |
-| `R02_5_RequestRetry_RedisDataLossNoDbGuard.cfg` | Redis 데이터 유실 + DB가 요청 ID를 확인하지 않음 | 같은 요청으로 2장 반례 |
+| `R03_Idempotency.cfg` | 안전한 설계. 회원 2명, 총 3장, 회원당 2장, 재시도 포함 요청 4번 | 통과 (약 30초) |
+| `R03_Idempotency_Concurrent.cfg` | 안전한 설계. 같은 회원의 요청과 재시도를 서버 3대가 동시에 처리 | 통과 (약 1분 30초) |
+| `R03_Idempotency_RedisDataLoss.cfg` | 안전한 설계 + Redis가 선점과 요청 ID를 잃는 장애 | 통과 (약 20초) |
+| `R03_Idempotency_NoRequestId.cfg` | 요청 ID를 확인하지 않음 | 같은 요청으로 2장 반례 |
+| `R03_Idempotency_CompensateReplayed.cfg` | 재시도가 재사용한 자리를 보상 | 발행된 쿠폰의 자리가 비는 반례 |
+| `R03_Idempotency_RedisDataLossNoDbGuard.cfg` | Redis 데이터 유실 + DB가 요청 ID를 확인하지 않음 | 같은 요청으로 2장 반례 |
 
-R02.5만 실행하려면 `./spec/tlc.sh r02.5`를 씁니다.
+R03만 실행하려면 `./spec/tlc.sh r03`을 씁니다.
 
 ## 구현이 지키는 규칙
 

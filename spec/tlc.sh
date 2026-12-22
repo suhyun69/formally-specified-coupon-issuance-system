@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # R01_CouponIssuance.tla (총 발급 한도), R02_PerMemberLimit.tla (회원별 한도),
-# R02_5_RequestRetry.tla (재시도 중복 발급 방지) 를 TLC 로 모델 검사한다.
+# R03_Idempotency.tla (멱등성) 를 TLC 로 모델 검사한다.
 #
 #   ./tlc.sh            모든 모델 실행 후 기대 결과와 비교 (안전 설계 = 통과, 반례 설계 = 위반 발견)
 #   ./tlc.sh r01        R01 모델만 모두 실행
 #   ./tlc.sh r02        R02 모델만 모두 실행
-#   ./tlc.sh r02.5        R02.5 모델만 모두 실행
+#   ./tlc.sh r03        R03 모델만 모두 실행
 #
 # R01 총 발급 한도
 #   ./tlc.sh safe       R01_CouponIssuance.cfg                       (1만 장 경계, 통과해야 함)
@@ -26,13 +26,13 @@
 #   ./tlc.sh r02-nonidem     R02_PerMemberLimit_NonIdempotentConsumer.cfg (반례가 나와야 함)
 #   ./tlc.sh r02-lossnoguard R02_PerMemberLimit_RedisDataLossNoDbGuard.cfg (반례가 나와야 함)
 #
-# R02.5 재시도 중복 발급 방지
-#   ./tlc.sh r02.5-safe        R02_5_RequestRetry.cfg                       (통과해야 함)
-#   ./tlc.sh r02.5-concurrent  R02_5_RequestRetry_Concurrent.cfg            (서버 3대 동시 재시도, 통과해야 함)
-#   ./tlc.sh r02.5-loss        R02_5_RequestRetry_RedisDataLoss.cfg         (Redis 유실 + DB 방어선, 통과해야 함)
-#   ./tlc.sh r02.5-noid        R02_5_RequestRetry_NoRequestId.cfg           (반례가 나와야 함)
-#   ./tlc.sh r02.5-compensate  R02_5_RequestRetry_CompensateReplayed.cfg    (반례가 나와야 함)
-#   ./tlc.sh r02.5-lossnoguard R02_5_RequestRetry_RedisDataLossNoDbGuard.cfg (반례가 나와야 함)
+# R03 멱등성
+#   ./tlc.sh r03-safe        R03_Idempotency.cfg                       (통과해야 함)
+#   ./tlc.sh r03-concurrent  R03_Idempotency_Concurrent.cfg            (서버 3대 동시 재시도, 통과해야 함)
+#   ./tlc.sh r03-loss        R03_Idempotency_RedisDataLoss.cfg         (Redis 유실 + DB 방어선, 통과해야 함)
+#   ./tlc.sh r03-noid        R03_Idempotency_NoRequestId.cfg           (반례가 나와야 함)
+#   ./tlc.sh r03-compensate  R03_Idempotency_CompensateReplayed.cfg    (반례가 나와야 함)
+#   ./tlc.sh r03-lossnoguard R03_Idempotency_RedisDataLossNoDbGuard.cfg (반례가 나와야 함)
 #
 # 필요: Java 11+. tla2tools.jar 가 없으면 tlaplus 공식 GitHub 릴리스에서 받아 .tools/ 에 둔다.
 # TLA2TOOLS 환경 변수로 다른 jar 경로를 지정할 수 있다.
@@ -42,7 +42,7 @@ cd "$(dirname "$0")"
 
 R01=R01_CouponIssuance
 R02=R02_PerMemberLimit
-R02_5=R02_5_RequestRetry
+R03=R03_Idempotency
 JAR="${TLA2TOOLS:-.tools/tla2tools.jar}"
 JAR_URL="https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar"
 WORKERS="${TLC_WORKERS:-auto}"
@@ -59,7 +59,7 @@ run() {
   case "$cfg" in
     "$R01"*) spec=$R01 ;;
     "$R02"*) spec=$R02 ;;
-    "$R02_5"*) spec=$R02_5 ;;
+    "$R03"*) spec=$R03 ;;
   esac
   log=".tools/$(basename "$cfg" .cfg).log"
   mkdir -p .tools
@@ -113,14 +113,14 @@ run_r02() {
   return $failed
 }
 
-run_r02_5() {
+run_r03() {
   local failed=0
-  run "$R02_5.cfg"                            pass      || failed=1
-  run "${R02_5}_Concurrent.cfg"               pass      || failed=1
-  run "${R02_5}_RedisDataLoss.cfg"            pass      || failed=1
-  run "${R02_5}_NoRequestId.cfg"              violation || failed=1
-  run "${R02_5}_CompensateReplayed.cfg"       violation || failed=1
-  run "${R02_5}_RedisDataLossNoDbGuard.cfg"   violation || failed=1
+  run "$R03.cfg"                            pass      || failed=1
+  run "${R03}_Concurrent.cfg"               pass      || failed=1
+  run "${R03}_RedisDataLoss.cfg"            pass      || failed=1
+  run "${R03}_NoRequestId.cfg"              violation || failed=1
+  run "${R03}_CompensateReplayed.cfg"       violation || failed=1
+  run "${R03}_RedisDataLossNoDbGuard.cfg"   violation || failed=1
   return $failed
 }
 
@@ -148,15 +148,15 @@ case "${1:-all}" in
   r02-naive)       run "${R02}_NaiveRedis.cfg" violation ;;
   r02-nonidem)     run "${R02}_NonIdempotentConsumer.cfg" violation ;;
   r02-lossnoguard) run "${R02}_RedisDataLossNoDbGuard.cfg" violation ;;
-  r02.5-safe)        run "$R02_5.cfg" pass ;;
-  r02.5-concurrent)  run "${R02_5}_Concurrent.cfg" pass ;;
-  r02.5-loss)        run "${R02_5}_RedisDataLoss.cfg" pass ;;
-  r02.5-noid)        run "${R02_5}_NoRequestId.cfg" violation ;;
-  r02.5-compensate)  run "${R02_5}_CompensateReplayed.cfg" violation ;;
-  r02.5-lossnoguard) run "${R02_5}_RedisDataLossNoDbGuard.cfg" violation ;;
+  r03-safe)        run "$R03.cfg" pass ;;
+  r03-concurrent)  run "${R03}_Concurrent.cfg" pass ;;
+  r03-loss)        run "${R03}_RedisDataLoss.cfg" pass ;;
+  r03-noid)        run "${R03}_NoRequestId.cfg" violation ;;
+  r03-compensate)  run "${R03}_CompensateReplayed.cfg" violation ;;
+  r03-lossnoguard) run "${R03}_RedisDataLossNoDbGuard.cfg" violation ;;
   r01) run_r01 || failed=1; summary $failed ;;
   r02) run_r02 || failed=1; summary $failed ;;
-  r02.5) run_r02_5 || failed=1; summary $failed ;;
-  all) run_r01 || failed=1; run_r02 || failed=1; run_r02_5 || failed=1; summary $failed ;;
-  *) echo "usage: $0 [all|r01|r02|r02.5|safe|fromzero|naive|nonidem|ambiguous|loss|lossnoguard|multi|multiloss|r02-safe|r02-multi|r02-loss|r02-naive|r02-nonidem|r02-lossnoguard|r02.5-safe|r02.5-concurrent|r02.5-loss|r02.5-noid|r02.5-compensate|r02.5-lossnoguard]"; exit 2 ;;
+  r03) run_r03 || failed=1; summary $failed ;;
+  all) run_r01 || failed=1; run_r02 || failed=1; run_r03 || failed=1; summary $failed ;;
+  *) echo "usage: $0 [all|r01|r02|r03|safe|fromzero|naive|nonidem|ambiguous|loss|lossnoguard|multi|multiloss|r02-safe|r02-multi|r02-loss|r02-naive|r02-nonidem|r02-lossnoguard|r03-safe|r03-concurrent|r03-loss|r03-noid|r03-compensate|r03-lossnoguard]"; exit 2 ;;
 esac

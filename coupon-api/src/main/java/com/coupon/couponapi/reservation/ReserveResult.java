@@ -5,7 +5,7 @@ public enum ReserveResult {
 
     /** 새 자리를 선점. redisCount' = redisCount + 1 */
     OK,
-    /** 같은 요청 ID 로 앞서 선점한 자리를 재사용 (R02.5). 앞선 요청이 이미 발행했을 수 있다 */
+    /** 같은 요청 ID 로 앞서 선점한 자리를 재사용 (R03). 앞선 요청이 이미 발행했을 수 있다 */
     REPLAYED,
     /** FreeSlots(u) = {}: 회원별 한도만큼 이미 선점함 */
     MEMBER_LIMIT,

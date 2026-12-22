@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R02.5(재시도 중복 발급 방지)](#r025-재시도-중복-발급-방지)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 세 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 세 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -44,7 +44,7 @@
 
 ### 발행 결과별 갈래 (`CouponIssueService#publishUntilDone`)
 
-`replaying[s]`는 R02.5의 변수로, 재시도가 앞서 선점한 자리를 재사용했는지를 나타냅니다.
+`replaying[s]`는 R03의 변수로, 재시도가 앞서 선점한 자리를 재사용했는지를 나타냅니다.
 
 | `PublishOutcome` | 조건 | 명세 액션 | 응답 |
 |---|---|---|---|
@@ -140,13 +140,13 @@ R01에도 있는 이름은 뜻이 같습니다. 다만 R01의 `redisSlots`, `dbS
 
 시작한 캠페인이 없거나 자리 번호가 한도를 벗어난 이벤트(`InvalidIssueEventException`)는 명세의 `Messages`에 없는 값입니다. 발급하지 않고 바로 DLT로 보냅니다.
 
-## R02.5 재시도 중복 발급 방지
+## R03 멱등성
 
-명세: [`spec/R02_5_RequestRetry.tla`](../spec/R02_5_RequestRetry.tla), 기준 모델: [`spec/R02_5_RequestRetry.cfg`](../spec/R02_5_RequestRetry.cfg)
+명세: [`spec/R03_Idempotency.tla`](../spec/R03_Idempotency.tla), 기준 모델: [`spec/R03_Idempotency.cfg`](../spec/R03_Idempotency.cfg)
 
-R01, R02에도 있는 이름은 뜻이 같습니다. 다만 R02.5의 액션, `Messages`, `redisSlots`, `dbSlots`에는 요청 ID가 더해지고, `redisSlots`는 재사용 여부(`replayed`)도 가집니다. 코드는 Redis Hash의 값에 둘을 함께 저장합니다(`0:요청ID`, 재사용된 뒤 `1:요청ID`). R02.5에만 있는 이름은 다음과 같습니다.
+R01, R02에도 있는 이름은 뜻이 같습니다. 다만 R03의 액션, `Messages`, `redisSlots`, `dbSlots`에는 요청 ID가 더해지고, `redisSlots`는 재사용 여부(`replayed`)도 가집니다. 코드는 Redis Hash의 값에 둘을 함께 저장합니다(`0:요청ID`, 재사용된 뒤 `1:요청ID`). R03에만 있는 이름은 다음과 같습니다.
 
-| R02.5 명세 | 코드 |
+| R03 명세 | 코드 |
 |---|---|
 | `RequestIds` | 요청 본문 `requestId` (`IssueRequest#requestId`), `CouponIssuedEvent#requestId` |
 | `reqId`, `replaying` | `IssueProcess.reqId`, `IssueProcess.replaying` |

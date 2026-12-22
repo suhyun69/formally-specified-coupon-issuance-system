@@ -8,7 +8,7 @@ import java.util.Objects;
  * @param couponId  쿠폰 id. 캠페인 하나에 쿠폰이 한 종이므로 캠페인 id 이기도 하다
  * @param userId    명세의 m.user
  * @param slot      명세의 m.slot. 회원의 몇 번째 자리인지 (1..PerMemberLimit). 재전달된 메시지는 자리가 같다
- * @param requestId 명세의 m.id (R02.5). 클라이언트가 붙인 요청 ID. 재시도한 요청은 이 값이 같다
+ * @param requestId 명세의 m.id (R03). 클라이언트가 붙인 요청 ID. 재시도한 요청은 이 값이 같다
  */
 public record CouponIssuedEvent(long couponId, String userId, int slot, String requestId) {
 

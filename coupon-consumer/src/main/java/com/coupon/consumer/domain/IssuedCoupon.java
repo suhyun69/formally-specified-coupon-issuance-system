@@ -16,7 +16,7 @@ import java.time.Instant;
  * (coupon_id, member_id, slot) 유니크 제약이 재전달된 메시지를 막고(R01 의 IdempotentConsumer = TRUE),
  * 자리가 PerMemberLimit 개뿐이므로 회원별 한도도 지킨다(R02 의 DbMemberGuard = TRUE).
  * (coupon_id, member_id, request_id) 유니크 제약은 Redis 가 데이터를 잃어 같은 요청이 다른 자리를 받아도
- * 한 장만 남긴다(R02.5 의 DbRequestGuard = TRUE).
+ * 한 장만 남긴다(R03 의 DbRequestGuard = TRUE).
  */
 @TlaVariable("dbSlots")
 @TlaConstant(value = "IdempotentConsumer", modelValue = "TRUE")
