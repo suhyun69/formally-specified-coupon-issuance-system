@@ -11,8 +11,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import org.apache.kafka.common.errors.AuthenticationException;
-import org.apache.kafka.common.errors.AuthorizationException;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.errors.SerializationException;
@@ -78,17 +76,18 @@ public class CouponEventPublisher {
      *   <li>SerializationException: 직렬화 실패. 보내지 않았다</li>
      *   <li>RecordTooLargeException: 클라이언트 또는 브로커가 크기 때문에 거절</li>
      *   <li>InvalidTopicException: 잘못된 토픽. 브로커가 거절</li>
-     *   <li>AuthorizationException, AuthenticationException: 권한/인증 거절</li>
      * </ul>
      * 그 밖의 모든 예외(타임아웃, 연결 끊김, 알 수 없는 오류)는 AMBIGUOUS_FAILURE 다.
+     *
+     * <p>권한·인증 오류(AuthorizationException, AuthenticationException)도 불확실한 실패다. 프로듀서는 send 한 번 안에서도
+     * 재시도하므로, 첫 전송이 기록되고 응답만 유실된 뒤 권한이 바뀌면 재시도의 거절만 보인다.
+     * 위의 예외는 메시지나 토픽 이름 자체의 문제라 같은 메시지의 앞선 전송도 거절됐다고 본다.
      */
     public static PublishOutcome classify(Throwable error) {
         for (Throwable t = error; t != null; t = t.getCause()) {
             if (t instanceof SerializationException
                     || t instanceof RecordTooLargeException
-                    || t instanceof InvalidTopicException
-                    || t instanceof AuthorizationException
-                    || t instanceof AuthenticationException) {
+                    || t instanceof InvalidTopicException) {
                 return PublishOutcome.DEFINITE_FAILURE;
             }
             if (t.getCause() == t) {

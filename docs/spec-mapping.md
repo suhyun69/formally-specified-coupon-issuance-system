@@ -56,6 +56,8 @@
 
 `DEFINITE_FAILURE`이면서 `publishAttempts > 0`인 경우는 TLC가 `TopicOnlyReserved` 위반으로 찾아낸 경우입니다. 앞선 불확실한 시도에서 메시지가 이미 기록됐을 수 있으므로 보상하면 안 됩니다.
 
+권한·인증 오류는 `AMBIGUOUS_FAILURE`입니다. Kafka 프로듀서는 `send` 한 번 안에서도 재시도하므로, 첫 전송이 기록되고 응답만 유실된 뒤 재시도가 권한 오류로 끝날 수 있습니다(`CouponEventPublisherClassifyTest`).
+
 ## 변수
 
 | 명세 변수 | 모듈 | 코드 |
