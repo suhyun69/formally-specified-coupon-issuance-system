@@ -11,6 +11,8 @@ import java.net.http.HttpClient;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -34,7 +36,8 @@ public class CampaignClient {
     @TlaVariable("lease")
     @TlaConstant(value = "StateCheck", modelValue = "lease")
     private final Map<Long, Campaign> leases = new ConcurrentHashMap<>();
-    private final Map<Long, Object> renewLocks = new ConcurrentHashMap<>();
+    /** 진행 중인 다시 읽기. 끝나면 성공이든 실패든 지운다. */
+    private final Map<Long, CompletableFuture<Campaign>> renewals = new ConcurrentHashMap<>();
 
     public CampaignClient(CouponProperties properties, RedisClock clock) {
         this.clock = clock;
@@ -64,13 +67,40 @@ public class CampaignClient {
 
     /**
      * 유효 시간이 지난 캠페인을 다시 읽는다. 동시에 만료를 만난 요청들은 한 번만 읽고 결과를 나눠 쓴다.
+     * 실패도 나눠 쓴다. 나누지 않으면 캠페인 API 가 멈췄을 때 기다리던 요청이 차례로 타임아웃을 겪는다.
+     * 실패는 저장하지 않으므로 그 뒤에 온 요청은 다시 읽는다.
      *
      * @throws CampaignApiUnavailableException 다시 읽을 수 없음. 중지됐는지 알 수 없으므로 새로 발급하지 않는다
      */
     public Campaign renew(Campaign expired) {
-        synchronized (renewLocks.computeIfAbsent(expired.couponId(), id -> new Object())) {
-            Campaign current = leases.get(expired.couponId());
-            return current != null && current != expired ? current : read(expired.couponId());
+        long couponId = expired.couponId();
+        CompletableFuture<Campaign> mine = new CompletableFuture<>();
+        CompletableFuture<Campaign> running = renewals.putIfAbsent(couponId, mine);
+        if (running != null) {
+            return await(running);
+        }
+        try {
+            // 자리를 잡은 뒤에 확인한다. 먼저 확인하면 그 사이에 끝난 다시 읽기를 놓치고 또 읽을 수 있다.
+            Campaign current = leases.get(couponId);
+            Campaign renewed = current != null && current != expired ? current : read(couponId);
+            mine.complete(renewed);
+            return renewed;
+        } catch (Throwable e) {
+            mine.completeExceptionally(e);
+            throw e;
+        } finally {
+            renewals.remove(couponId, mine);
+        }
+    }
+
+    private static Campaign await(CompletableFuture<Campaign> running) {
+        try {
+            return running.join();
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw e;
         }
     }
 

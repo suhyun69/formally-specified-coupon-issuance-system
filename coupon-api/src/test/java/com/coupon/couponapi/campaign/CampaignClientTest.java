@@ -19,6 +19,14 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -137,8 +145,87 @@ class CampaignClientTest {
     }
 
     @Test
+    void 동시에_만료를_만난_요청들은_조회_한_번의_성공을_나눠_쓴다() throws Exception {
+        body = campaign(100, 1, true);
+        Campaign expired = client.getStarted(1L);
+        body = body.replace("ACTIVE", "PAUSED");
+
+        List<Object> results = renewTogether(expired, 10);
+
+        assertThat(calls).hasValue(2);
+        assertThat(results).hasSize(10).allSatisfy(result -> assertThat(result).isSameAs(client.getStarted(1L)));
+        assertThat(client.getStarted(1L).state()).isEqualTo(CampaignState.PAUSED);
+    }
+
+    /** 실패를 나누지 않으면 기다리던 요청이 차례로 다시 조회해, N번째 요청이 타임아웃의 N배를 기다린다. */
+    @Test
+    void 동시에_만료를_만난_요청들은_조회_한_번의_실패도_나눠_쓰고_다음_요청은_다시_조회한다() throws Exception {
+        body = campaign(100, 1, true);
+        Campaign expired = client.getStarted(1L);
+        status = 500;
+
+        List<Object> results = renewTogether(expired, 10);
+
+        assertThat(calls).hasValue(2);
+        assertThat(results).hasSize(10)
+                .allSatisfy(result -> assertThat(result).isInstanceOf(CampaignApiUnavailableException.class));
+
+        status = 200;
+        onRequest = () -> { };
+        assertThat(client.renew(expired)).isNotSameAs(expired);
+        assertThat(calls).hasValue(3);
+    }
+
+    /** 첫 조회의 응답을 붙잡아 두고, 나머지 요청이 모두 기다리는 것을 확인한 뒤에 응답한다. */
+    private List<Object> renewTogether(Campaign expired, int requests) throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        onRequest = () -> {
+            try {
+                release.await(1, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        List<Thread> threads = new ArrayList<>();
+        try (ExecutorService executor = Executors.newFixedThreadPool(requests, task -> {
+            Thread thread = new Thread(task);
+            threads.add(thread);
+            return thread;
+        })) {
+            List<Future<Object>> futures = new ArrayList<>();
+            for (int i = 0; i < requests; i++) {
+                futures.add(executor.submit(() -> {
+                    try {
+                        return client.renew(expired);
+                    } catch (RuntimeException e) {
+                        return e;
+                    }
+                }));
+            }
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(900);
+            while (!threads.stream().allMatch(CampaignClientTest::isWaiting) && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            release.countDown();
+            List<Object> results = new ArrayList<>();
+            for (Future<Object> future : futures) {
+                results.add(future.get(30, TimeUnit.SECONDS));
+            }
+            return results;
+        }
+    }
+
+    private static boolean isWaiting(Thread thread) {
+        boolean waiting = switch (thread.getState()) {
+            case WAITING, TIMED_WAITING, BLOCKED -> true;
+            default -> false;
+        };
+        return waiting && Arrays.stream(thread.getStackTrace()).anyMatch(frame -> frame.getMethodName().equals("renew"));
+    }
+
+    @Test
     void 상태나_유효_시간이_없거나_모르는_상태면_발급하지_않는다() {
-        for (String bad : java.util.List.of(
+        for (String bad : List.of(
                 campaign(100, 1, true).replace("\"state\":\"ACTIVE\",", ""),
                 campaign(100, 1, true).replace("ACTIVE", "ARCHIVED"),
                 campaign(100, 1, true).replace(",\"stateLeaseMs\":2000", ""))) {
