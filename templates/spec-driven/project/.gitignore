@@ -1,0 +1,15 @@
+# TLA+ / TLC
+spec/.tools/
+spec/states/
+spec/*_TTrace_*
+
+# Gradle / Java
+.gradle/
+build/
+*.class
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
