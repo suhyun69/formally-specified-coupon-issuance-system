@@ -6,7 +6,7 @@ import com.coupon.common.tla.conformance.TlaSpec;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
-/** member-api 코드의 TLA+ 어노테이션이 R01, R02, R03 명세와 일치하는지 검사한다. */
+/** member-api 코드의 TLA+ 어노테이션이 R01 ~ R04 명세와 일치하는지 검사한다. */
 class MemberSpecConformanceTest {
 
     @Test

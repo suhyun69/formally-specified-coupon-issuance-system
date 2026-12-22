@@ -42,6 +42,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 | R01 총 발급 한도 보장 | [`R01_CouponIssuance.tla`](spec/R01_CouponIssuance.tla) | `NoOverIssuance` |
 | R02 회원별 한도 보장. 동시에 여러 번 요청해도 회원별 한도 준수 | [`R02_PerMemberLimit.tla`](spec/R02_PerMemberLimit.tla) | `MemberLimit` |
 | R03 멱등성. 동일 요청 재시도로 추가 발급되지 않음 | [`R03_Idempotency.tla`](spec/R03_Idempotency.tla) | `OneIssuePerRequest` |
+| R04 원자성. 발급 수량 차감과 쿠폰 생성의 성공·실패 일치 | [`R04_Atomicity.tla`](spec/R04_Atomicity.tla) | `QuantityMatchesCoupons` |
 
 ### R01 총 발급 한도
 
@@ -91,6 +92,16 @@ R02만 실행하려면 `./spec/tlc.sh r02`를 씁니다. 모델마다 몇 초 �
 
 R03만 실행하려면 `./spec/tlc.sh r03`을 씁니다.
 
+### R04 원자성
+
+| 모델 | 설계 | 결과 |
+|---|---|---|
+| `R04_Atomicity.cfg` | 안전한 설계. 이벤트 5개, 컨슈머 3대, 한도 3장. 어느 단계에서든 실패하고 재전달될 수 있음 | 통과 |
+| `R04_Atomicity_SeparateTransactions.cfg` | 쿠폰 생성과 수량 차감을 따로 커밋 | 쿠폰만 생기고 수량은 그대로인 반례 |
+| `R04_Atomicity_CommitOnReject.cfg` | 남은 수량이 없는데 롤백하지 않고 커밋 | 쿠폰만 생기고 수량은 그대로인 반례 |
+
+R04만 실행하려면 `./spec/tlc.sh r04`를 씁니다. 모델마다 1초 안에 끝납니다. R01~R03은 DB 저장(`ConsumeAndInsert`)을 쪼개지지 않는 한 단계로 두는데, R04는 그 단계를 SQL 문장과 커밋으로 나누어 이 가정이 성립하는지 확인합니다.
+
 ## 구현이 지키는 규칙
 
 명세가 통과한 근거이므로, 코드를 고칠 때도 지켜야 합니다.
@@ -101,6 +112,7 @@ R03만 실행하려면 `./spec/tlc.sh r03`을 씁니다.
 4. **확실한 실패에서만 선점을 되돌립니다.** Kafka 발행이 확실히 실패했고, 앞서 결과가 불확실한 시도도 없었고 재시도가 그 자리를 재사용한 적도 없는 경우입니다. 타임아웃처럼 기록 여부를 모르는 실패는 보상하지 않고 다시 발행합니다. 재시도를 다 써도 결과를 모르면 선점을 유지한 채 `PUBLISH_PENDING`으로 끝냅니다. 이때 쿠폰은 덜 발급될 수는 있어도 더 발급되지는 않습니다.
 5. **시작한 캠페인의 한도는 바꾸지 않습니다.** 명세는 두 한도를 상수로 두고, coupon-api는 시작한 캠페인의 한도를 캐시합니다. 시작 여부 확인과 한도 변경은 UPDATE 한 문장으로 처리합니다.
 6. **같은 요청 ID에는 같은 자리를 돌려줍니다.** 재시도는 새 자리를 받지 않고 원래 자리로 같은 메시지를 다시 발행합니다. 앞선 요청이 발행 전에 죽었으면 이때 발급되고, 이미 발행됐으면 DB가 중복을 무시합니다. DB의 `(coupon_id, member_id, request_id)` 유니크 제약은 Redis가 요청 ID를 잃었을 때의 최종 방어선입니다.
+7. **수량 차감과 쿠폰 생성은 한 트랜잭션입니다.** `IssuedCouponWriter#insert`에서 두 SQL이 모두 성공해야 커밋하고, 하나라도 실패하면 둘 다 롤백합니다. 이 메서드 안에서 예외를 삼키거나 두 SQL을 다른 트랜잭션으로 나누면 안 됩니다.
 
 ## 테스트
 
@@ -111,6 +123,7 @@ R03만 실행하려면 `./spec/tlc.sh r03`을 씁니다.
 - 명세 대조 테스트는 코드의 이름이 명세와 어긋나면 실패합니다.
 - `ReserveAtomicRedisTest`는 Testcontainers로 실제 Redis를 띄우고, 회원 10,500명이 동시에 요청하는 상황을 검사합니다. Docker가 없으면 건너뜁니다.
 - `CouponIssuedConsumerKafkaTest`는 내장 Kafka에서 재전달과 중복 메시지를 검사합니다.
+- `IssueAtomicityTest`는 발급 트랜잭션을 단계마다 실패시키고, 동시에 처리하는 동안에도 차감된 수량과 쿠폰 수가 같은지 검사합니다.
 - `CampaignServiceTest`는 시작과 한도 변경이 동시에 일어나도 시작할 때의 한도가 유지되는지 검사합니다.
 
 ## 로컬 실행과 종단 간 검증
@@ -135,7 +148,7 @@ docker compose up -d
 ./scripts/verify-no-over-issuance.sh
 ```
 
-검증 스크립트는 캠페인을 만들어 시작한 뒤, 회원 100명이 회원별 한도보다 많이 동시에 요청하고 다른 100명이 같은 요청 ID로 여러 번 요청합니다. 이어서 나머지 회원이 요청해 모두 10,500명이 됩니다. 그런 다음 총 한도와 회원별 한도, 요청당 한 장, `redisCount = redisSlots`가 성립하는지, 시작 전 요청과 시작 뒤 한도 변경이 거절됐는지 확인합니다. 한도를 바꿔 실행할 수도 있습니다.
+검증 스크립트는 캠페인을 만들어 시작한 뒤, 회원 100명이 회원별 한도보다 많이 동시에 요청하고 다른 100명이 같은 요청 ID로 여러 번 요청합니다. 이어서 나머지 회원이 요청해 모두 10,500명이 됩니다. 그런 다음 총 한도와 회원별 한도, 요청당 한 장, 차감된 수량과 쿠폰 수의 일치, `redisCount = redisSlots`가 성립하는지, 시작 전 요청과 시작 뒤 한도 변경이 거절됐는지 확인합니다. 한도를 바꿔 실행할 수도 있습니다.
 
 ```bash
 TOTAL_LIMIT=1000 PER_MEMBER_LIMIT=2 USERS=1200 ./scripts/verify-no-over-issuance.sh
@@ -170,5 +183,6 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 - 명세 대조 테스트는 이름이 일치하는지 확인합니다. 코드의 동작이 명세와 같은지는 단위·통합 테스트로 확인합니다.
 - 중복 발급 방지는 클라이언트가 재시도할 때 같은 `requestId`를 보내야 동작합니다. 새 값을 보내면 새 요청으로 처리합니다. 이때도 회원별 한도는 넘지 않습니다.
 - `PUBLISH_PENDING`으로 끝났거나 처리 도중 서버가 죽은 요청은 클라이언트가 재시도해야 이어서 처리됩니다. 재시도가 없으면 선점만 남아 그만큼 덜 발급될 수 있습니다.
+- R04의 원자성은 DB의 수량(`campaign.issued`)과 쿠폰(`issued_coupon`) 사이에서 성립합니다. Redis의 선점 수량은 DB와 한 트랜잭션으로 묶을 수 없어, 위의 경우나 메시지가 DLT로 간 경우에는 선점만 남습니다. 남은 선점을 찾아 다시 발행하는 기능(대사)은 아직 없습니다.
 - 캠페인에는 종료 시각이 없고, 캠페인 관리 API에는 인증이 없습니다.
 - DB 한도에서 거절된 회원(`REJECTED_BY_DB_LIMIT`)은 coupon-api에서 `ISSUED` 응답을 받은 상태입니다. 이 사실을 사용자에게 알리는 기능은 아직 없습니다.

@@ -26,10 +26,12 @@ import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -57,8 +59,11 @@ class CouponIssuedConsumerKafkaTest {
     @Autowired
     JsonMapper jsonMapper;
 
-    @Autowired
+    @MockitoSpyBean
     CampaignRepository campaigns;
+
+    @Autowired
+    ConsumerFactory<String, String> consumerFactory;
 
     @Autowired
     CampaignService campaignService;
@@ -71,7 +76,7 @@ class CouponIssuedConsumerKafkaTest {
 
     @AfterEach
     void resetSpy() {
-        reset(writer);
+        reset(writer, campaigns);
     }
 
     @Test
@@ -221,6 +226,30 @@ class CouponIssuedConsumerKafkaTest {
         assertThat(repository.countByCouponIdAndMemberId(coupon, "u1")).isEqualTo(1);
         // 거절된 INSERT 는 campaign.issued 도 되돌린다
         assertThat(campaigns.findById(coupon)).get().extracting(Campaign::getIssued).isEqualTo(2L);
+    }
+
+    @Test
+    @TlaInvariant({"EveryEventAccountedFor", "QuantityMatchesCoupons"})
+    void 수량_차감이_계속_실패하면_쿠폰도_수량도_그대로이고_DLT_에_남는다() {
+        long coupon = 800L;
+        startCampaign(coupon, LIMIT, 1);
+        doAnswer(invocation -> {
+            throw new IllegalStateException("수량 차감 실패 흉내");
+        }).when(campaigns).incrementIfAvailable(coupon);
+
+        try (Consumer<String, String> dlt = consumerFactory.createConsumer("dlt-test", "dlt-test")) {
+            dlt.subscribe(List.of(CouponTopics.COUPON_ISSUED_DLT));
+            send(new CouponIssuedEvent(coupon, "u1", 1, "r1"));
+
+            List<String> deadLetters = new ArrayList<>();
+            await().atMost(Duration.ofSeconds(30)).until(() -> {
+                dlt.poll(Duration.ofMillis(200)).forEach(r -> deadLetters.add(r.value()));
+                return deadLetters.stream().anyMatch(v -> v.contains("\"couponId\":800"));
+            });
+        }
+
+        assertThat(repository.countByCouponId(coupon)).isZero();
+        assertThat(campaigns.findById(coupon)).get().extracting(Campaign::getIssued).isEqualTo(0L);
     }
 
     private void startCampaign(long coupon, long totalLimit, int perMemberLimit) {

@@ -1,5 +1,6 @@
 package com.coupon.consumer.domain;
 
+import com.coupon.common.tla.TlaAction;
 import com.coupon.common.tla.TlaConstant;
 import java.time.Instant;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -10,11 +11,13 @@ import org.springframework.data.repository.query.Param;
 public interface CampaignRepository extends JpaRepository<Campaign, Long> {
 
     /**
-     * 명세 ConsumeAndInsert 의 "DbLimitGuard /\ dbCount >= Limit" 판정.
+     * 명세 R04 의 TakeQuantity(수량 차감). R01 에서는 ConsumeAndInsert 의 "DbLimitGuard /\ dbCount >= Limit" 판정이다.
+     * 쿠폰을 넣은 트랜잭션 안에서만 불러야 한다.
      * 조건과 증가가 UPDATE 한 문장이라 DB 행 잠금 아래에서 원자적으로 실행된다.
      *
      * @return 1 이면 자리가 있어 issued 를 올림, 0 이면 한도에 닿음
      */
+    @TlaAction("TakeQuantity")
     @TlaConstant(value = "DbLimitGuard", modelValue = "TRUE")
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("update Campaign c set c.issued = c.issued + 1 "

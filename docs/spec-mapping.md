@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 세 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 네 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -160,3 +160,30 @@ R01, R02에도 있는 이름은 뜻이 같습니다. 다만 R03의 액션, `Mess
 | `OneIssuePerRequest` | `CouponIssuedConsumerKafkaTest`: 같은 요청이 다른 자리로 온 경우. `IssuedCouponRepositoryTest`, `ConsumeAndInsertTest`, `scripts/verify-no-over-issuance.sh` |
 | `OneReservationPerRequest` | `ReserveAtomicRedisTest`: 같은 요청을 동시에 200번 보내도 한 자리만 선점. `CouponIssueServiceTest` |
 | `TopicOnlyReserved` | `ReserveAtomicRedisTest`, `CouponIssueServiceTest`: 재사용된 자리는 보상하지 않음 |
+
+## R04 원자성
+
+명세: [`spec/R04_Atomicity.tla`](../spec/R04_Atomicity.tla), 기준 모델: [`spec/R04_Atomicity.cfg`](../spec/R04_Atomicity.cfg)
+
+R01의 `ConsumeAndInsert` 한 스텝을 SQL 문장과 커밋으로 나눈 명세입니다. `dbCount`는 차감된 수량(`campaign.issued`), `dbSlots`는 생성된 쿠폰(`issued_coupon`)입니다.
+
+| R04 명세 | 코드 |
+|---|---|
+| `InsertCoupon(c, e)` | `IssuedCouponWriter#insertCoupon` |
+| `TakeQuantity(c)` | `CampaignRepository#incrementIfAvailable` |
+| `CommitIssue(c)` | `IssuedCouponWriter#insert`가 정상적으로 끝날 때의 커밋 |
+| `CommitOffset(c)` | `CouponIssuedConsumer#commitOffset` |
+| `DeadLetter(c)`, `deadLetters` | `KafkaConsumerConfig#couponErrorHandler`, 토픽 `coupon-issued.DLT` |
+| `IssueFail(c)` | 모델 전용. SQL 오류나 컨슈머 종료. DB가 롤백하고 Kafka가 다시 전달합니다 |
+| `IssueEvents`, `Consumers` | `CouponIssuedEvent`, `CouponIssuedConsumer`를 실행하는 컨슈머 |
+| `SingleTransaction = TRUE` | `IssuedCouponWriter#insert`의 `@Transactional` |
+| `RollbackOnReject = TRUE` | `DbLimitReachedException`이 `insert` 밖으로 나가 롤백 |
+| `txPc`, `txEvent`, `txCoupon`, `txQuantity`, `pending`, `NoEvent` | 모델 전용. DB 세션과 Kafka의 내부 상태입니다 |
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `QuantityMatchesCoupons` | `IssueAtomicityTest`: 단계별 실패, 동시 처리 중 관찰. `scripts/verify-no-over-issuance.sh` |
+| `IssueAllOrNothing` | `IssueAtomicityTest`: 수량 차감 실패, 커밋 직전 실패 뒤 재전달 |
+| `EveryEventAccountedFor` | `CouponIssuedConsumerKafkaTest`: 계속 실패한 메시지는 DLT에 남음 |
+
+Redis의 선점 수량(`redisCount`)은 R04의 대상이 아닙니다. Redis와 DB는 한 트랜잭션으로 묶을 수 없어서, 선점만 남고 쿠폰이 없는 경우가 생길 수 있습니다.

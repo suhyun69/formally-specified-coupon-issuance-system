@@ -2,6 +2,7 @@
 # 캠페인을 하나 만들어 시작한 뒤, 한도보다 많은 발급 요청을 동시에 보내고 명세의 불변식을 확인한다.
 #
 #   NoOverIssuance      dbCount    <= Limit
+#   QuantityMatchesCoupons  차감된 수량(campaign.issued) = 생성된 쿠폰 수(dbCount)
 #   RedisNoOverReserve  redisCount <= Limit
 #   RedisConsistent     redisCount  = Cardinality(redisSlots)
 #   MemberLimit         같은 회원이 동시에 여러 번 요청해도 PerMemberLimit 장까지만
@@ -125,8 +126,10 @@ fi
 reservation=$(curl -fsS "$COUPON_API/api/coupons/$COUPON_ID/reservation")
 redis_count=$(echo "$reservation" | json '["redisCount"]')
 redis_slots=$(echo "$reservation" | json '["redisSlots"]')
-db=$(curl -fsS "$CONSUMER_API/api/issued-coupons/$COUPON_ID/count" | json '["dbCount"]')
-echo ">> redisCount=$redis_count redisSlots=$redis_slots dbCount=$db"
+counts=$(curl -fsS "$CONSUMER_API/api/issued-coupons/$COUPON_ID/count")
+db=$(echo "$counts" | json '["dbCount"]')
+taken=$(echo "$counts" | json '["campaignIssued"]')
+echo ">> redisCount=$redis_count redisSlots=$redis_slots dbCount=$db campaignIssued=$taken"
 
 member_ok=$(issued_exactly 1 "$REPEAT_USERS" "$PER_MEMBER_LIMIT")
 retry_ok=$(issued_exactly "$retry_first" "$retry_last" 1)
@@ -134,6 +137,7 @@ retry_ok=$(issued_exactly "$retry_first" "$retry_last" 1)
 fail=0
 check() { if eval "$2"; then echo "   OK   $1"; else echo "   FAIL $1"; fail=1; fi; }
 check "NoOverIssuance      (dbCount $db <= Limit $limit)"              "[[ $db -le $limit ]]"
+check "QuantityMatchesCoupons (차감 수량 $taken = 쿠폰 수 $db)"          "[[ $taken -eq $db ]]"
 check "RedisNoOverReserve  (redisCount $redis_count <= Limit $limit)"  "[[ $redis_count -le $limit ]]"
 check "RedisConsistent     (redisCount = redisSlots)"                  "[[ $redis_count -eq $redis_slots ]]"
 if (( REDIS_LOSS_USERS == 0 )); then

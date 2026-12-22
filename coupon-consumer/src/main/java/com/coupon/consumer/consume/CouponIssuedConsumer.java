@@ -3,6 +3,7 @@ package com.coupon.consumer.consume;
 import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.event.CouponTopics;
 import com.coupon.common.tla.TlaAction;
+import com.coupon.common.tla.TlaConstant;
 import com.coupon.common.tla.TlaVariable;
 import com.coupon.consumer.domain.IssuedCouponRepository;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -20,6 +21,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 명세의 coupon-consumer. topic[offset + 1] 을 꺼내 DB 에 넣고(ConsumeAndInsert) 오프셋을 커밋한다(CommitOffset).
  * 두 단계 사이에 죽으면 Kafka 가 같은 메시지를 다시 주고(ConsumerCrash), 유니크 제약이 중복 INSERT 를 막는다.
  */
+@TlaConstant("Consumers")
 @Component
 public class CouponIssuedConsumer {
 

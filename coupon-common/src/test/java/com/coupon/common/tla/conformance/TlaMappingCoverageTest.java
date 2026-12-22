@@ -47,6 +47,6 @@ class TlaMappingCoverageTest {
         assertThat(spec.variables()).contains("redisCount", "dbCount", "publishAttempts");
         assertThat(spec.actions()).contains("ReserveAtomic", "ConsumeAndInsert").doesNotContain("Finish", "Init");
         assertThat(spec.invariants()).contains("NoOverIssuance", "IssuedMonotonic", "MemberLimit", "SlotExclusive",
-                "OneIssuePerRequest");
+                "OneIssuePerRequest", "QuantityMatchesCoupons");
     }
 }

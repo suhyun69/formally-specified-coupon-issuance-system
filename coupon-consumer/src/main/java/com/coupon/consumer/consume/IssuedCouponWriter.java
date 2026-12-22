@@ -1,6 +1,8 @@
 package com.coupon.consumer.consume;
 
 import com.coupon.common.event.CouponIssuedEvent;
+import com.coupon.common.tla.TlaAction;
+import com.coupon.common.tla.TlaConstant;
 import com.coupon.consumer.domain.Campaign;
 import com.coupon.consumer.domain.CampaignRepository;
 import com.coupon.consumer.domain.IssuedCoupon;
@@ -16,7 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
  *       (IdempotentConsumer, DbRequestGuard)</li>
  *   <li>campaign 조건부 UPDATE. 총 한도에 닿았으면 0행 -> 롤백 (DbLimitGuard)</li>
  * </ol>
- * 둘 다 통과해야 커밋되므로 issued_coupon 행 수와 campaign.issued 는 항상 같다.
+ * 둘 다 통과해야 커밋되므로 issued_coupon 행 수와 campaign.issued 는 항상 같다(R04 의 QuantityMatchesCoupons).
+ * 두 문장을 다른 트랜잭션으로 나누거나 예외를 여기서 삼키면 이 성질이 깨진다.
  *
  * <p>그 전에 자리 번호가 1..PerMemberLimit 인지 확인한다. 명세에서는 Messages 의 타입이 보장하는 조건이며,
  * 이 조건과 유니크 제약이 합쳐져 DB 의 회원별 한도(DbMemberGuard)가 된다.
@@ -32,17 +35,26 @@ public class IssuedCouponWriter {
         this.campaignRepository = campaignRepository;
     }
 
+    /** 정상적으로 끝나면 커밋하고(명세 R04 의 CommitIssue), 예외가 나면 두 문장을 모두 롤백한다. */
+    @TlaAction("CommitIssue")
+    @TlaConstant(value = "SingleTransaction", modelValue = "TRUE")
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void insert(CouponIssuedEvent event) {
+    public void insert(@TlaConstant("IssueEvents") CouponIssuedEvent event) {
         Campaign campaign = campaignRepository.findById(event.couponId())
                 .filter(Campaign::isStarted)
                 .orElseThrow(() -> new InvalidIssueEventException("시작한 캠페인이 없습니다: " + event));
         if (event.slot() > campaign.getPerMemberLimit()) {
             throw new InvalidIssueEventException("회원별 한도를 벗어난 자리입니다: " + event);
         }
-        repository.saveAndFlush(new IssuedCoupon(event.couponId(), event.userId(), event.slot(), event.requestId()));
+        insertCoupon(event);
         if (campaignRepository.incrementIfAvailable(event.couponId()) == 0) {
             throw new DbLimitReachedException(event);
         }
+    }
+
+    /** 명세 R04 의 InsertCoupon. 유니크 제약을 바로 확인하도록 flush 한다. */
+    @TlaAction("InsertCoupon")
+    private void insertCoupon(CouponIssuedEvent event) {
+        repository.saveAndFlush(new IssuedCoupon(event.couponId(), event.userId(), event.slot(), event.requestId()));
     }
 }

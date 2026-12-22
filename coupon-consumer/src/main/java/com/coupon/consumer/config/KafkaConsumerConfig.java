@@ -1,7 +1,9 @@
 package com.coupon.consumer.config;
 
 import com.coupon.common.event.CouponTopics;
+import com.coupon.common.tla.TlaAction;
 import com.coupon.common.tla.TlaConstant;
+import com.coupon.common.tla.TlaVariable;
 import com.coupon.consumer.consume.InvalidIssueEventException;
 import java.time.Duration;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -23,9 +25,10 @@ public class KafkaConsumerConfig {
 
     /**
      * 처리 중 예외가 나면 오프셋을 커밋하지 않고 같은 메시지를 다시 받는다 (명세 ConsumerCrash 와 같은 효과).
-     * MaxRedelivery 번 재전달해도 실패하면 DLT 로 보내고 커밋한다. DLT 로 간 메시지는 발급되지 않으므로
+     * MaxRedelivery 번 재전달해도 실패하면 DLT 로 보내고 커밋한다 (명세 R04 의 DeadLetter). DLT 로 간 메시지는 발급되지 않으므로
      * 덜 발급될 수는 있어도 더 발급되지는 않는다.
      */
+    @TlaAction("DeadLetter")
     @Bean
     public DefaultErrorHandler couponErrorHandler(
             KafkaTemplate<String, String> kafkaTemplate,
@@ -41,6 +44,7 @@ public class KafkaConsumerConfig {
     }
 
     /** 재전달을 모두 소진한 메시지를 받을 토픽. coupon-issued 토픽은 coupon-api 가 만든다. */
+    @TlaVariable("deadLetters")
     @Bean
     public NewTopic couponIssuedDeadLetterTopic() {
         return TopicBuilder.name(CouponTopics.COUPON_ISSUED_DLT).partitions(1).replicas(1).build();
