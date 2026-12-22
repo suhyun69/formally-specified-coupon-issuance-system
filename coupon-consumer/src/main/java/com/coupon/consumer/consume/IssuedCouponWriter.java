@@ -7,6 +7,9 @@ import com.coupon.consumer.domain.Campaign;
 import com.coupon.consumer.domain.CampaignRepository;
 import com.coupon.consumer.domain.IssuedCoupon;
 import com.coupon.consumer.domain.IssuedCouponRepository;
+import java.util.OptionalInt;
+import java.util.Set;
+import java.util.stream.IntStream;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -52,8 +55,21 @@ public class IssuedCouponWriter {
         }
     }
 
+    /**
+     * 명세 R09 의 FreeSlots(u) 중 가장 작은 자리. 없으면 회원별 한도를 다 쓴 것이다.
+     * 읽은 뒤 다른 컨슈머가 그 자리를 차지할 수 있다. 그때는 insert 의 유니크 제약이 막으므로 다시 고른다.
+     */
+    @TlaConstant(value = "SlotConflict", modelValue = "reassign")
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+    public OptionalInt findFreeSlot(CouponIssuedEvent event) {
+        int perMemberLimit = campaignRepository.findById(event.couponId()).orElseThrow().getPerMemberLimit();
+        Set<Integer> used = repository.findUsedSlots(event.couponId(), event.userId());
+        return IntStream.rangeClosed(1, perMemberLimit).filter(slot -> !used.contains(slot)).findFirst();
+    }
+
     /** 명세 R04 의 InsertCoupon. 유니크 제약을 바로 확인하도록 flush 한다. */
     @TlaAction("InsertCoupon")
+    @TlaConstant(value = "Dedup", modelValue = "constraint")
     private void insertCoupon(CouponIssuedEvent event) {
         repository.saveAndFlush(new IssuedCoupon(event.couponId(), event.userId(), event.slot(), event.requestId()));
     }

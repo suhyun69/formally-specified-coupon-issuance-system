@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증), [R06(기간 검증)](#r06-기간-검증), [R07(캠페인 상태 검증)](#r07-캠페인-상태-검증), [R08(응답 유실)](#r08-장애-복구-응답-유실)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 아홉 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증), [R06(기간 검증)](#r06-기간-검증), [R07(캠페인 상태 검증)](#r07-캠페인-상태-검증), [R08(응답 유실)](#r08-장애-복구-응답-유실), [R09(메시지 중복 처리)](#r09-메시지-중복-처리)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 열 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -301,3 +301,26 @@ R03의 요청 처리에 미확인 목록과 복구 작업을 더한 명세입니
 | `ExistingResultReturned` | `CouponIssueServiceTest`, `scripts/verify-lost-response.sh` |
 | `IssuedNeverDenied` | `CouponIssueServiceTest`, `IssuedResultClientTest` |
 | `IssuedAnswerTrue` | `CouponIssueServiceTest`, `scripts/verify-lost-response.sh` |
+
+## R09 메시지 중복 처리
+
+명세: [`spec/R09_DuplicateConsumption.tla`](../spec/R09_DuplicateConsumption.tla), 기준 모델: [`spec/R09_DuplicateConsumption.cfg`](../spec/R09_DuplicateConsumption.cfg)
+
+| R09 명세 | 코드 |
+|---|---|
+| `ReceiveMessage(c)` | `CouponIssuedConsumer#onMessage` |
+| `ConsumeAndInsert(c)`, `Dedup = "constraint"` | `CouponIssuedConsumer#consumeAndInsert` → `IssuedCouponWriter#insert`. 중복 판정은 `issued_coupon`의 유니크 제약 두 개 |
+| `DuplicateBy = "request"` | 같은 요청이면 `DUPLICATE_IGNORED` |
+| `SlotConflict = "reassign"`, `FreeSlots(u)` | `IssuedCouponWriter#findFreeSlot`. 자리만 겹치면 빈 자리에 다시 넣고, 없으면 `REJECTED_BY_MEMBER_LIMIT` |
+| `CommitOffset(c)`, `CommitAfterProcess = TRUE` | `CouponIssuedConsumer#commitOffset` |
+| `ConsumerCrash(c)`, `RewindOffset` | 모델 전용. 컨슈머 종료, 오프셋 유실이나 되감기 |
+| `dbRows` | `issued_coupon`의 행. 중복 발급을 셀 수 있도록 `dbSlots`를 행 수로 바꾼 것 |
+| `workerPc`, `workerPos`, `memory`, `seenOffsets`, `duplicates`, `rejected`, `rewinds` | 모델 전용 |
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `OneIssuePerRequest`, `QuantityMatchesCoupons` | `CouponIssuedConsumerKafkaTest`: 같은 이벤트의 동시 처리, 오프셋 되감기. `scripts/verify-duplicate-consumption.sh` |
+| `DuplicateMeansIssued`, `RejectedOnlyAtLimit` | `ConsumeAndInsertTest`, `CouponIssuedConsumerKafkaTest`: 같은 자리로 온 다른 요청(순서대로, 동시에). `scripts/verify-duplicate-consumption.sh`의 Redis 유실 단계 |
+| `EveryMessageHandled` | `CouponIssuedConsumerKafkaTest`: 오프셋 되감기 |
+
+R01 ~ R08 명세는 자리가 겹친 메시지를 버리는 것으로 둡니다. 구현은 R09를 따라 빈 자리에 넣습니다. 자리 충돌은 Redis가 데이터를 잃은 뒤에만 생기고, 이때도 회원별 한도와 총 한도가 지켜지는 것은 R09가 확인합니다.

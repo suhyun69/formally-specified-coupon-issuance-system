@@ -4,7 +4,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * R01 ~ R08 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
+ * R01 ~ R09 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
  * <ul>
  *   <li>각 모듈의 적합성 테스트는 자기 몫의 이름이 실제 코드에 어노테이션으로 붙어 있는지 확인한다.</li>
  *   <li>coupon-common 의 커버리지 테스트는 이 표가 명세의 모든 이름을 빠짐없이 덮는지 확인한다.</li>
@@ -47,7 +47,8 @@ public final class TlaMapping {
             "ResumeCampaign",
             "EndCampaign",
             "ConfirmStop",
-            "ReadState");
+            "ReadState",
+            "ReceiveMessage");
 
     /** 코드로 구현하지 않는 액션과 그 이유. */
     public static final Map<String, String> MODEL_ONLY_ACTIONS = Map.ofEntries(
@@ -63,6 +64,8 @@ public final class TlaMapping {
             Map.entry("RedisDataLoss", "장애: Redis 재시작·장애 조치·키 삭제로 선점 데이터 유실"),
             Map.entry("Answer", "HTTP 응답을 보냄. 서블릿 컨테이너가 한다"),
             Map.entry("CloseCampaign", "R08 의 단순화. 기간 종료, 중지, 자격 변경을 하나로 줄인 것"),
+            Map.entry("CheckDuplicateEarly", "R09 의 잘못된 설계(Dedup = checkThenInsert) 전용"),
+            Map.entry("RewindOffset", "장애 또는 운영 작업: 오프셋 유실이나 되감기"),
             Map.entry("Tick", "시간의 흐름"),
             Map.entry("CheckPeriodEarly", "R06 의 잘못된 설계(PeriodCheck = beforeReserve) 전용"));
 
@@ -107,6 +110,14 @@ public final class TlaMapping {
             Map.entry("outcome", "이 요청에 할 답. CouponIssueService#issue 의 지역 변수다"),
             Map.entry("issuedBefore", "R08 의 검증용 기록. 요청이 도착할 때 이미 발급돼 있었는가"),
             Map.entry("lookupFailed", "R08 의 검증용 기록. DB 확인에 실패했는가"),
+            Map.entry("workerPc", "컨슈머의 처리 단계. onMessage 의 실행 위치라 코드 변수가 없다"),
+            Map.entry("workerPos", "처리 중인 메시지의 위치. onMessage 의 매개변수다"),
+            Map.entry("memory", "R09 의 잘못된 설계(Dedup = memory) 전용"),
+            Map.entry("seenOffsets", "R09 의 잘못된 설계(Dedup = offset) 전용"),
+            Map.entry("dbRows", "issued_coupon 의 행. 중복 발급을 셀 수 있도록 dbSlots 를 행 수로 바꾼 것"),
+            Map.entry("duplicates", "R09 의 검증용 기록. DUPLICATE_IGNORED 로 끝난 이벤트"),
+            Map.entry("rejected", "R09 의 검증용 기록. 거절로 끝난 이벤트. 코드는 ERROR 로그로 남긴다"),
+            Map.entry("rewinds", "오프셋이 되돌아간 횟수. 모델 크기를 제한하기 위한 변수"),
             Map.entry("gradeChanges", "등급이 바뀐 횟수. 모델 크기를 제한하기 위한 변수"));
 
     // ---------------------------------------------------------------- 상수
@@ -126,7 +137,8 @@ public final class TlaMapping {
     public static final Set<String> COUPON_CONSUMER_CONSTANTS = Set.of(
             "Limit", "PerMemberLimit", "MaxRedelivery", "IdempotentConsumer", "DbLimitGuard", "DbMemberGuard",
             "DbRequestGuard", "IssueEvents", "Consumers", "SingleTransaction", "RollbackOnReject", "EligibleGrades",
-            "OpensAt", "ClosesAt", "Lease", "WaitForLease");
+            "OpensAt", "ClosesAt", "Lease", "WaitForLease",
+            "Dedup", "DuplicateBy", "SlotConflict", "CommitAfterProcess");
 
     public static final Map<String, String> MODEL_ONLY_CONSTANTS = Map.ofEntries(
             Map.entry("InitialIssued", "모델 검사를 한도 근처에서 시작하기 위한 값. 운영에서는 0"),
@@ -139,6 +151,8 @@ public final class TlaMapping {
             Map.entry("MaxTime", "모델 크기 제한"),
             Map.entry("MaxRequests", "모델 크기 제한. 운영에서는 클라이언트가 몇 번이든 재시도할 수 있다"),
             Map.entry("MaxRedisDataLoss", "장애 주입 범위. 운영에서는 Redis 유실이 몇 번이든 일어날 수 있다고 본다"),
+            Map.entry("MaxMessages", "모델 크기 제한"),
+            Map.entry("MaxRewinds", "모델 크기 제한. 운영에서는 몇 번이든 되감을 수 있다"),
             Map.entry("MaxStateChanges", "모델 크기 제한. 운영에서는 몇 번이든 중지하고 재개할 수 있다"));
 
     // ---------------------------------------------------------------- 불변식 / 성질
@@ -158,7 +172,8 @@ public final class TlaMapping {
     public static final Set<String> COUPON_CONSUMER_INVARIANTS = Set.of(
             "NoOverIssuance", "NoDuplicateIssuance", "IssuedMonotonic", "MemberLimit", "NoDuplicateSlot",
             "OneIssuePerRequest", "QuantityMatchesCoupons", "IssueAllOrNothing", "EveryEventAccountedFor",
-            "EndedIsFinal");
+            "EndedIsFinal", "DuplicateMeansIssued", "EveryMessageHandled",
+            "RejectedOnlyAtLimit");
 
     public static final Map<String, String> MODEL_ONLY_INVARIANTS = Map.of(
             "TypeOK", "Java 타입 시스템이 보장한다");

@@ -15,6 +15,7 @@ import com.coupon.common.tla.TlaInvariant;
 import com.coupon.consumer.campaign.CampaignService;
 import com.coupon.consumer.domain.Campaign;
 import com.coupon.consumer.domain.CampaignRepository;
+import com.coupon.consumer.domain.IssuedCoupon;
 import com.coupon.consumer.domain.IssuedCouponRepository;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -22,18 +23,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.ConsumerFactory;
+import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -72,6 +81,15 @@ class CouponIssuedConsumerKafkaTest {
 
     @Autowired
     CouponIssuedConsumer consumer;
+
+    @Autowired
+    KafkaListenerEndpointRegistry listeners;
+
+    @Autowired
+    KafkaAdmin kafkaAdmin;
+
+    @Value("${spring.kafka.consumer.group-id}")
+    String groupId;
 
     @MockitoSpyBean
     IssuedCouponWriter writer;
@@ -252,6 +270,144 @@ class CouponIssuedConsumerKafkaTest {
 
         assertThat(repository.countByCouponId(coupon)).isZero();
         assertThat(campaigns.findById(coupon)).get().extracting(Campaign::getIssued).isEqualTo(0L);
+    }
+
+    @Test
+    @TlaInvariant({"OneIssuePerRequest", "QuantityMatchesCoupons", "DuplicateMeansIssued"})
+    void 같은_이벤트를_여러_컨슈머가_동시에_처리해도_한_번만_INSERT_된다() throws Exception {
+        long coupon = 900L;
+        int requests = 200;
+        int copies = 8;
+        startCampaign(coupon, LIMIT, 1);
+        ExecutorService pool = Executors.newFixedThreadPool(copies);
+        List<InsertResult> outcomes = new ArrayList<>();
+        try {
+            for (int i = 1; i <= requests; i++) {
+                CouponIssuedEvent event = new CouponIssuedEvent(coupon, "user-" + i, 1, "r1");
+                CyclicBarrier together = new CyclicBarrier(copies);
+                List<Callable<InsertResult>> tasks = java.util.Collections.nCopies(copies, () -> {
+                    together.await();
+                    return consumer.consumeAndInsert(event);
+                });
+                for (Future<InsertResult> f : pool.invokeAll(tasks)) {
+                    outcomes.add(f.get());
+                }
+            }
+        } finally {
+            pool.shutdown();
+        }
+
+        assertThat(outcomes.stream().filter(r -> r == InsertResult.INSERTED)).hasSize(requests);
+        assertThat(outcomes.stream().filter(r -> r == InsertResult.DUPLICATE_IGNORED)).hasSize(requests * (copies - 1));
+        assertThat(repository.countByCouponId(coupon)).isEqualTo(requests);
+        assertThat(campaigns.findById(coupon)).get().extracting(Campaign::getIssued).isEqualTo((long) requests);
+    }
+
+    @Test
+    @TlaInvariant({"OneIssuePerRequest", "QuantityMatchesCoupons", "IssuedMonotonic", "EveryMessageHandled"})
+    void 오프셋이_처음으로_되돌아가_모두_다시_소비해도_쿠폰과_수량이_그대로다() throws Exception {
+        long coupon = 1000L;
+        int requests = 300;
+        startCampaign(coupon, LIMIT, 1);
+        for (int i = 1; i <= requests; i++) {
+            send(new CouponIssuedEvent(coupon, "user-" + i, 1, "r1"));
+        }
+        await().atMost(Duration.ofSeconds(30)).until(() -> repository.countByCouponId(coupon) == requests);
+        List<Long> before = repository.findAll().stream().filter(c -> c.getCouponId() == coupon)
+                .map(IssuedCoupon::getId).sorted().toList();
+
+        listeners.stop();
+        try (AdminClient admin = AdminClient.create(kafkaAdmin.getConfigurationProperties())) {
+            Map<TopicPartition, OffsetAndMetadata> start = new java.util.HashMap<>();
+            for (int p = 0; p < 3; p++) {
+                start.put(new TopicPartition(CouponTopics.COUPON_ISSUED, p), new OffsetAndMetadata(0));
+            }
+            await().atMost(Duration.ofSeconds(30)).ignoreExceptions().until(() -> {
+                admin.alterConsumerGroupOffsets(groupId, start).all().get(); // 그룹이 비어야 성공한다
+                return true;
+            });
+            listeners.start();
+            await().atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofMillis(300)).until(() -> lag(admin) == 0);
+        } finally {
+            listeners.start();
+        }
+
+        // 적어도 이 쿠폰의 이벤트는 모두 두 번씩 처리됐다
+        org.mockito.Mockito.verify(writer, org.mockito.Mockito.times(requests * 2))
+                .insert(argThat(e -> e != null && e.couponId() == coupon));
+        assertThat(repository.findAll().stream().filter(c -> c.getCouponId() == coupon)
+                .map(IssuedCoupon::getId).sorted().toList()).isEqualTo(before);
+        assertThat(campaigns.findById(coupon)).get().extracting(Campaign::getIssued).isEqualTo((long) requests);
+    }
+
+    @Test
+    @TlaInvariant({"RejectedOnlyAtLimit", "DuplicateMeansIssued", "MemberLimit"})
+    void Redis_유실로_다른_요청이_같은_자리로_오면_한도까지는_빈_자리에_발급한다() {
+        long coupon = 1100L;
+        startCampaign(coupon, LIMIT, 2);
+        CouponIssuedEvent first = new CouponIssuedEvent(coupon, "u1", 1, "r1");
+        CouponIssuedEvent second = new CouponIssuedEvent(coupon, "u1", 1, "r2");
+
+        assertThat(consumer.consumeAndInsert(first)).isEqualTo(InsertResult.INSERTED);
+        assertThat(consumer.consumeAndInsert(first)).isEqualTo(InsertResult.DUPLICATE_IGNORED);
+        assertThat(consumer.consumeAndInsert(second)).isEqualTo(InsertResult.INSERTED);
+        // 자리를 옮겨 넣은 요청도 다시 받으면 중복이다
+        assertThat(consumer.consumeAndInsert(second)).isEqualTo(InsertResult.DUPLICATE_IGNORED);
+        assertThat(consumer.consumeAndInsert(new CouponIssuedEvent(coupon, "u1", 1, "r3")))
+                .isEqualTo(InsertResult.REJECTED_BY_MEMBER_LIMIT);
+        assertThat(repository.findUsedSlots(coupon, "u1")).containsExactlyInAnyOrder(1, 2);
+        assertThat(campaigns.findById(coupon)).get().extracting(Campaign::getIssued).isEqualTo(2L);
+    }
+
+    @Test
+    @TlaInvariant({"RejectedOnlyAtLimit", "NoDuplicateSlot", "OneIssuePerRequest", "QuantityMatchesCoupons"})
+    void 같은_자리로_온_여러_요청을_동시에_처리해도_정확히_회원별_한도만큼_발급된다() throws Exception {
+        long coupon = 1200L;
+        int members = 100;
+        int perMemberLimit = 3;
+        startCampaign(coupon, LIMIT, perMemberLimit);
+        ExecutorService pool = Executors.newFixedThreadPool(10);
+        List<InsertResult> outcomes = new ArrayList<>();
+        try {
+            for (int i = 1; i <= members; i++) {
+                String user = "user-" + i;
+                CyclicBarrier together = new CyclicBarrier(10);
+                List<Callable<InsertResult>> tasks = new ArrayList<>();
+                for (int n = 0; n < 10; n++) {
+                    // 요청 5 개가 두 번씩, 모두 1번 자리로 온다
+                    CouponIssuedEvent event = new CouponIssuedEvent(coupon, user, 1, "r" + n % 5);
+                    tasks.add(() -> {
+                        together.await();
+                        return consumer.consumeAndInsert(event);
+                    });
+                }
+                for (Future<InsertResult> f : pool.invokeAll(tasks)) {
+                    outcomes.add(f.get());
+                }
+                assertThat(repository.findUsedSlots(coupon, user)).containsExactlyInAnyOrder(1, 2, 3);
+            }
+        } finally {
+            pool.shutdown();
+        }
+
+        long expected = (long) members * perMemberLimit;
+        assertThat(outcomes.stream().filter(r -> r == InsertResult.INSERTED)).hasSize((int) expected);
+        assertThat(repository.countByCouponId(coupon)).isEqualTo(expected);
+        assertThat(campaigns.findById(coupon)).get().extracting(Campaign::getIssued).isEqualTo(expected);
+    }
+
+    private long lag(AdminClient admin) throws Exception {
+        Map<TopicPartition, OffsetAndMetadata> committed =
+                admin.listConsumerGroupOffsets(groupId).partitionsToOffsetAndMetadata().get();
+        Map<TopicPartition, OffsetSpec> latest = new java.util.HashMap<>();
+        for (int p = 0; p < 3; p++) {
+            latest.put(new TopicPartition(CouponTopics.COUPON_ISSUED, p), OffsetSpec.latest());
+        }
+        long lag = 0;
+        for (var end : admin.listOffsets(latest).all().get().entrySet()) {
+            lag += end.getValue().offset() - committed.get(end.getKey()).offset();
+        }
+        return lag;
     }
 
     private void startCampaign(long coupon, long totalLimit, int perMemberLimit) {

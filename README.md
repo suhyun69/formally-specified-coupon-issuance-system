@@ -48,6 +48,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 | R06 기간 검증. 발급 기간 외 신규 발급 금지 | [`R06_IssuePeriod.tla`](spec/R06_IssuePeriod.tla) | `NewReservationInPeriod`, `IssuedReservedInPeriod` |
 | R07 캠페인 상태 검증. 일시 중지 및 종료된 캠페인 발급 금지 | [`R07_CampaignState.tla`](spec/R07_CampaignState.tla) | `NoReservationAfterStop`, `IssuedReservedBeforeStop` |
 | R08 장애 복구. 발급 완료 후 응답 유실 시 기존 결과 반환 | [`R08_LostResponse.tla`](spec/R08_LostResponse.tla) | `ExistingResultReturned`, `IssuedNeverDenied` |
+| R09 메시지 중복 처리. Kafka 이벤트 중복 소비에도 중복 발급 방지 | [`R09_DuplicateConsumption.tla`](spec/R09_DuplicateConsumption.tla) | `OneIssuePerRequest`, `QuantityMatchesCoupons`, `RejectedOnlyAtLimit` |
 
 ### R01 총 발급 한도
 
@@ -181,6 +182,21 @@ R08만 실행하려면 `./spec/tlc.sh r08`을 씁니다. 모델마다 몇 초 �
 
 "발급 완료"는 DB에 쿠폰이 저장된 것입니다. 그 뒤에 같은 `requestId`로 재시도하면 Redis가 기록을 잃었거나, Kafka가 멈췄거나, 캠페인이 끝났어도 `ISSUED`로 답합니다.
 
+### R09 메시지 중복 처리
+
+| 모델 | 설계 | 결과 |
+|---|---|---|
+| `R09_DuplicateConsumption.cfg` | 안전한 설계. 컨슈머 2대. 재발행, 컨슈머 종료, 동시 처리, 오프셋 되감기가 모두 일어남 | 통과 |
+| `R09_DuplicateConsumption_Limit.cfg` | 안전한 설계. 회원 2명이 한도 1장을 두고 경쟁. 컨슈머 3대 | 통과 |
+| `R09_DuplicateConsumption_CheckThenInsert.cfg` | 먼저 조회하고 나서 저장 | 두 컨슈머가 동시에 저장해 2장 반례 |
+| `R09_DuplicateConsumption_Memory.cfg` | 처리한 요청을 컨슈머 메모리에만 기억 | 재시작한 컨슈머가 다시 저장해 2장 반례 |
+| `R09_DuplicateConsumption_ByOffset.cfg` | 처리한 오프셋으로 중복을 판단 | 재발행된 이벤트로 2장 반례 |
+| `R09_DuplicateConsumption_SlotAsDuplicate.cfg` | 자리만 같아도 중복으로 처리 (R08까지의 구현) | 발급되지 않은 요청을 중복으로 버리는 반례 |
+| `R09_DuplicateConsumption_RejectConflict.cfg` | 자리가 겹치면 거절 | 회원별 한도가 남았는데 발급되지 않는 반례 |
+| `R09_DuplicateConsumption_CommitFirst.cfg` | 받자마자 오프셋을 커밋 | 발급이 사라지는 반례 |
+
+R09만 실행하려면 `./spec/tlc.sh r09`를 씁니다. 모델마다 몇 초 안에 끝납니다.
+
 ## 구현이 지키는 규칙
 
 명세가 통과한 근거이므로, 코드를 고칠 때도 지켜야 합니다.
@@ -197,6 +213,7 @@ R08만 실행하려면 `./spec/tlc.sh r08`을 씁니다. 모델마다 몇 초 �
 10. **발급 기간은 선점하는 Lua 스크립트 안에서 Redis 시계로 확인합니다.** `coupon-api`가 자기 시계로 미리 확인하면 서버마다 판정이 다를 수 있고, 확인한 뒤 선점하기 전에 종료 시각이 지날 수 있습니다. 자격과 마찬가지로 같은 요청 ID의 선점이 없는지 확인한 뒤에 거절합니다.
 11. **캠페인 상태는 정해진 시간(`coupon.campaign.state-lease`, 2초) 동안만 믿습니다.** `coupon-api`는 상태를 읽기 전의 Redis 시각부터 유효 시간을 세고, 만료 여부는 선점하는 Lua 스크립트가 확인합니다. 중지·종료는 DB에 저장한 뒤 이 시간과 여유(`stop-margin`)만큼 기다렸다가 응답합니다. 상태를 다시 읽지 못하면 새로 발급하지 않고 503으로 응답합니다.
 12. **`ISSUED`가 아닌 답을 하기 전에 DB에서 같은 요청의 쿠폰을 찾습니다.** 있으면 `ISSUED`로 답합니다. DB를 확인하지 못하면 거절하지 않고 503으로 응답해 재시도하게 합니다. 발급에 성공한 요청은 조회하지 않습니다.
+13. **메시지 중복은 요청 ID로만 판단합니다.** 확인과 저장은 DB 유니크 제약으로 한 번에 하고, 오프셋은 처리한 뒤에 커밋합니다. 자리는 같은데 요청이 다르면 중복이 아니라 Redis가 자리를 잃은 것이므로, 회원의 빈 자리에 발급합니다. 빈 자리가 없을 때만 `REJECTED_BY_MEMBER_LIMIT`로 거절합니다. 그래서 DB의 자리 번호는 메시지나 Redis의 자리 번호와 다를 수 있고, 같은 발급인지는 요청 ID로 비교해야 합니다.
 
 ## 테스트
 
@@ -275,6 +292,12 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 ./scripts/verify-lost-response.sh
 ```
 
+메시지 중복은 발급이 끝난 이벤트를 토픽에 세 번씩 다시 넣는 스크립트로 확인합니다. Redis가 자리를 잃은 뒤의 새 요청이 회원별 한도까지 발급되는지도 확인합니다.
+
+```bash
+./scripts/verify-duplicate-consumption.sh
+```
+
 ## API
 
 | 메서드 | 경로 | 설명 |
@@ -319,4 +342,4 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 - 자격은 `coupon-api`만 확인합니다. `coupon-issued` 토픽에 직접 쓴 메시지는 `coupon-consumer`가 등급을 확인하지 않고 처리합니다.
 - Redis가 선점 기록을 잃었는데 쿠폰이 아직 DB에 저장되기 전(Kafka에 있는 동안)이면, 재시도가 거절될 수 있습니다. 쿠폰은 그대로 발급되고, 저장된 뒤 다시 재시도하면 `ISSUED`를 받습니다.
 - 거절할 때마다 `coupon-consumer`의 DB를 한 번 조회하므로, 매진 뒤 요청이 몰리면 그만큼 `coupon-consumer`에 부하가 갑니다.
-- DB 한도에서 거절된 회원(`REJECTED_BY_DB_LIMIT`)은 coupon-api에서 `ISSUED` 응답을 받은 상태입니다. 이 사실을 사용자에게 알리는 기능은 아직 없습니다.
+- DB에서 거절된 회원(`REJECTED_BY_DB_LIMIT`, `REJECTED_BY_MEMBER_LIMIT`)은 coupon-api에서 `ISSUED` 응답을 받은 상태입니다. 이 사실을 사용자에게 알리는 기능은 아직 없습니다.

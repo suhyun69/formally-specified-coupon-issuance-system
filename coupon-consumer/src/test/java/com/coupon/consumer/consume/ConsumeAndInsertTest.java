@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.tla.TlaInvariant;
 import com.coupon.consumer.domain.IssuedCouponRepository;
+import java.util.OptionalInt;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.kafka.support.Acknowledgment;
@@ -38,16 +39,42 @@ class ConsumeAndInsertTest {
     }
 
     @Test
-    @TlaInvariant("NoDuplicateIssuance")
-    void 이미_발급된_자리면_유니크_제약_위반을_무시한다() {
+    @TlaInvariant({"RejectedOnlyAtLimit", "DuplicateMeansIssued"})
+    void 자리만_같고_요청이_다르면_빈_자리에_넣는다() {
         doThrow(new DataIntegrityViolationException("dup")).when(writer).insert(event);
         when(repository.existsByCouponIdAndMemberIdAndSlot(1L, "u1", 1)).thenReturn(true);
+        when(writer.findFreeSlot(event)).thenReturn(OptionalInt.of(2));
 
-        assertThat(consumer.consumeAndInsert(event)).isEqualTo(InsertResult.DUPLICATE_IGNORED);
+        assertThat(consumer.consumeAndInsert(event)).isEqualTo(InsertResult.INSERTED);
+        verify(writer).insert(new CouponIssuedEvent(1L, "u1", 2, "r1"));
     }
 
     @Test
-    @TlaInvariant("OneIssuePerRequest")
+    @TlaInvariant("RejectedOnlyAtLimit")
+    void 고른_빈_자리를_다른_컨슈머가_먼저_차지하면_다시_고른다() {
+        CouponIssuedEvent second = new CouponIssuedEvent(1L, "u1", 2, "r1");
+        doThrow(new DataIntegrityViolationException("dup")).when(writer).insert(event);
+        doThrow(new DataIntegrityViolationException("dup")).when(writer).insert(second);
+        when(repository.existsByCouponIdAndMemberIdAndSlot(1L, "u1", 1)).thenReturn(true);
+        when(repository.existsByCouponIdAndMemberIdAndSlot(1L, "u1", 2)).thenReturn(true);
+        when(writer.findFreeSlot(event)).thenReturn(OptionalInt.of(2), OptionalInt.of(3));
+
+        assertThat(consumer.consumeAndInsert(event)).isEqualTo(InsertResult.INSERTED);
+        verify(writer).insert(new CouponIssuedEvent(1L, "u1", 3, "r1"));
+    }
+
+    @Test
+    @TlaInvariant({"DuplicateMeansIssued", "MemberLimit"})
+    void 자리가_겹치고_빈_자리도_없으면_중복이_아니라_회원별_한도로_거절한다() {
+        doThrow(new DataIntegrityViolationException("dup")).when(writer).insert(event);
+        when(repository.existsByCouponIdAndMemberIdAndSlot(1L, "u1", 1)).thenReturn(true);
+        when(writer.findFreeSlot(event)).thenReturn(OptionalInt.empty());
+
+        assertThat(consumer.consumeAndInsert(event)).isEqualTo(InsertResult.REJECTED_BY_MEMBER_LIMIT);
+    }
+
+    @Test
+    @TlaInvariant({"OneIssuePerRequest", "NoDuplicateIssuance"})
     void 자리가_달라도_이미_처리한_요청이면_무시한다() {
         doThrow(new DataIntegrityViolationException("dup")).when(writer).insert(event);
         when(repository.existsByCouponIdAndMemberIdAndRequestId(1L, "u1", "r1")).thenReturn(true);
