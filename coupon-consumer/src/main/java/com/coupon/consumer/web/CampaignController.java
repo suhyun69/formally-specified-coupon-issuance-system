@@ -1,5 +1,6 @@
 package com.coupon.consumer.web;
 
+import com.coupon.common.member.MemberGrade;
 import com.coupon.consumer.campaign.CampaignService;
 import com.coupon.consumer.campaign.CampaignService.CampaignConflictException;
 import com.coupon.consumer.campaign.CampaignService.CampaignNotFoundException;
@@ -7,11 +8,13 @@ import com.coupon.consumer.domain.Campaign;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.net.URI;
 import java.util.List;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -40,12 +43,13 @@ public class CampaignController {
     @PostMapping
     public ResponseEntity<CampaignResponse> create(@Valid @RequestBody CreateRequest request) {
         Campaign campaign = service.create(request.couponId(), request.name(),
-                request.totalLimit(), request.perMemberLimit());
+                request.totalLimit(), request.perMemberLimit(),
+                request.eligibleGrades() == null ? MemberGrade.ALL : request.eligibleGrades());
         return ResponseEntity.created(URI.create("/api/campaigns/" + campaign.getId()))
                 .body(CampaignResponse.of(campaign));
     }
 
-    /** coupon-api 가 한도를 읽는 엔드포인트. */
+    /** coupon-api 가 한도와 대상 등급을 읽는 엔드포인트. */
     @GetMapping("/{couponId}")
     public CampaignResponse get(@PathVariable long couponId) {
         return CampaignResponse.of(service.get(couponId));
@@ -63,6 +67,13 @@ public class CampaignController {
         return CampaignResponse.of(service.changeLimits(couponId, request.totalLimit(), request.perMemberLimit()));
     }
 
+    /** 시작 전에만 바꿀 수 있다. 시작했으면 409. */
+    @PutMapping("/{couponId}/eligible-grades")
+    public CampaignResponse changeEligibleGrades(@PathVariable long couponId,
+                                                 @Valid @RequestBody EligibleGradesRequest request) {
+        return CampaignResponse.of(service.changeEligibleGrades(couponId, request.eligibleGrades()));
+    }
+
     @PostMapping("/{couponId}/start")
     public CampaignResponse start(@PathVariable long couponId) {
         return CampaignResponse.of(service.start(couponId));
@@ -78,11 +89,16 @@ public class CampaignController {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 
+    /** @param eligibleGrades 발급 대상 등급. 생략하면 모든 등급이 대상이다 */
     public record CreateRequest(
             @NotNull Long couponId,
             @NotBlank @Size(max = 100) String name,
             @NotNull @Positive Long totalLimit,
-            @NotNull @Positive @Max(MAX_PER_MEMBER_LIMIT) Integer perMemberLimit) {
+            @NotNull @Positive @Max(MAX_PER_MEMBER_LIMIT) Integer perMemberLimit,
+            @Size(min = 1) Set<@NotNull MemberGrade> eligibleGrades) {
+    }
+
+    public record EligibleGradesRequest(@NotEmpty Set<@NotNull MemberGrade> eligibleGrades) {
     }
 
     public record LimitsRequest(
@@ -90,10 +106,11 @@ public class CampaignController {
             @NotNull @Positive @Max(MAX_PER_MEMBER_LIMIT) Integer perMemberLimit) {
     }
 
-    public record CampaignResponse(long couponId, String name, long totalLimit, int perMemberLimit, boolean started) {
+    public record CampaignResponse(long couponId, String name, long totalLimit, int perMemberLimit,
+                                   Set<MemberGrade> eligibleGrades, boolean started) {
         static CampaignResponse of(Campaign campaign) {
             return new CampaignResponse(campaign.getId(), campaign.getName(), campaign.getTotalLimit(),
-                    campaign.getPerMemberLimit(), campaign.isStarted());
+                    campaign.getPerMemberLimit(), campaign.getEligibleGrades(), campaign.isStarted());
         }
     }
 }

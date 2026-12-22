@@ -9,10 +9,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.coupon.common.member.MemberGrade;
 import com.coupon.consumer.campaign.CampaignService;
 import com.coupon.consumer.campaign.CampaignService.CampaignConflictException;
 import com.coupon.consumer.campaign.CampaignService.CampaignNotFoundException;
 import com.coupon.consumer.domain.Campaign;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -31,8 +33,12 @@ class CampaignControllerTest {
 
     @Test
     void 캠페인을_만든다() throws Exception {
-        when(service.create(1L, "봄 쿠폰", 100, 2)).thenReturn(new Campaign(1L, "봄 쿠폰", 100, 2));
-        create("{\"couponId\":1,\"name\":\"봄 쿠폰\",\"totalLimit\":100,\"perMemberLimit\":2}", 201);
+        when(service.create(1L, "봄 쿠폰", 100, 2, MemberGrade.ALL)).thenReturn(new Campaign(1L, "봄 쿠폰", 100, 2, MemberGrade.ALL));
+        create("{\"couponId\":1,\"name\":\"봄 쿠폰\",\"totalLimit\":100,\"perMemberLimit\":2}", 201); // 대상 등급을 생략하면 모든 등급
+
+        when(service.create(2L, "VIP", 100, 2, Set.of(MemberGrade.VIP)))
+                .thenReturn(new Campaign(2L, "VIP", 100, 2, Set.of(MemberGrade.VIP)));
+        create("{\"couponId\":2,\"name\":\"VIP\",\"totalLimit\":100,\"perMemberLimit\":2,\"eligibleGrades\":[\"VIP\"]}", 201);
     }
 
     @Test
@@ -44,12 +50,23 @@ class CampaignControllerTest {
     }
 
     @Test
+    void 잘못된_대상_등급은_400() throws Exception {
+        for (String grades : java.util.List.of("[]", "[null]", "[\"PLATINUM\"]")) {
+            create("{\"couponId\":1,\"name\":\"c\",\"totalLimit\":10,\"perMemberLimit\":1,\"eligibleGrades\":" + grades + "}", 400);
+            mvc.perform(put("/api/campaigns/1/eligible-grades").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"eligibleGrades\":" + grades + "}"))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
     void 조회하면_coupon_api_가_쓰는_필드를_돌려준다() throws Exception {
-        when(service.get(1L)).thenReturn(new Campaign(1L, "c", 100, 2));
+        when(service.get(1L)).thenReturn(new Campaign(1L, "c", 100, 2, MemberGrade.ALL));
         mvc.perform(get("/api/campaigns/1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalLimit").value(100))
                 .andExpect(jsonPath("$.perMemberLimit").value(2))
+                .andExpect(jsonPath("$.eligibleGrades.length()").value(4))
                 .andExpect(jsonPath("$.started").value(false));
     }
 

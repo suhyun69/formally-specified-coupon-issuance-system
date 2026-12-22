@@ -5,7 +5,7 @@ import com.coupon.common.tla.conformance.TlaMapping;
 import com.coupon.common.tla.conformance.TlaSpec;
 import org.junit.jupiter.api.Test;
 
-/** coupon-api 코드의 TLA+ 어노테이션이 R01 ~ R04.5 명세와 일치하는지 검사한다. */
+/** coupon-api 코드의 TLA+ 어노테이션이 R01 ~ R05 명세와 일치하는지 검사한다. */
 class CouponApiSpecConformanceTest {
 
     @Test

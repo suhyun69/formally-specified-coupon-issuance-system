@@ -1,8 +1,12 @@
 package com.coupon.member.domain;
 
+import com.coupon.common.member.MemberGrade;
 import com.coupon.common.tla.TlaConstant;
+import com.coupon.common.tla.TlaVariable;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
@@ -24,15 +28,22 @@ public class Member {
     @Column(nullable = false, length = 100)
     private String name;
 
+    /** 명세 R05 의 grade[u]. 언제든 바뀔 수 있다. 등급이 생기기 전에 가입한 회원은 null 이고 BASIC 으로 본다. */
+    @TlaVariable("grade")
+    @Enumerated(EnumType.STRING)
+    @Column(name = "grade", length = 20)
+    private MemberGrade grade;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
     protected Member() {
     }
 
-    public Member(String memberId, String name) {
+    public Member(String memberId, String name, MemberGrade grade) {
         this.memberId = memberId;
         this.name = name;
+        this.grade = grade;
         this.createdAt = Instant.now();
     }
 
@@ -42,6 +53,14 @@ public class Member {
 
     public String getName() {
         return name;
+    }
+
+    public MemberGrade getGrade() {
+        return grade == null ? MemberGrade.BASIC : grade;
+    }
+
+    public void changeGrade(MemberGrade grade) {
+        this.grade = grade;
     }
 
     public Instant getCreatedAt() {

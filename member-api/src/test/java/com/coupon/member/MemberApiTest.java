@@ -2,6 +2,7 @@ package com.coupon.member;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -29,11 +30,34 @@ class MemberApiTest {
 
         mvc.perform(get("/api/members/alice/membership"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.member").value(true));
+                .andExpect(jsonPath("$.member").value(true))
+                .andExpect(jsonPath("$.grade").value("BASIC"));
 
         mvc.perform(get("/api/members/mallory/membership"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.member").value(false));
+    }
+
+    @Test
+    @TlaInvariant("OnlyEligibleIssued")
+    void 등급을_바꾸면_다음_확인부터_새_등급을_답한다() throws Exception {
+        mvc.perform(post("/api/members").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"memberId\":\"carol\",\"name\":\"Carol\",\"grade\":\"VIP\"}"))
+                .andExpect(status().isCreated());
+        mvc.perform(get("/api/members/carol/membership")).andExpect(jsonPath("$.grade").value("VIP"));
+
+        changeGrade("carol", "\"GOLD\"", 200);
+        mvc.perform(get("/api/members/carol/membership")).andExpect(jsonPath("$.grade").value("GOLD"));
+
+        changeGrade("carol", "\"PLATINUM\"", 400);
+        changeGrade("carol", "null", 400);
+        changeGrade("mallory", "\"VIP\"", 404);
+    }
+
+    private void changeGrade(String memberId, String grade, int expected) throws Exception {
+        mvc.perform(put("/api/members/" + memberId + "/grade").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"grade\":" + grade + "}"))
+                .andExpect(status().is(expected));
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.coupon.couponapi.campaign;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.coupon.common.member.MemberGrade;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignApiUnavailableException;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignNotFoundException;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignNotStartedException;
@@ -55,8 +56,8 @@ class CampaignClientTest {
     @Test
     void 시작한_캠페인은_한_번만_조회한다() {
         body = campaign(100, 2, true);
-        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2));
-        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2));
+        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2, MemberGrade.ALL));
+        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2, MemberGrade.ALL));
         assertThat(calls).hasValue(1);
     }
 
@@ -66,7 +67,7 @@ class CampaignClientTest {
         assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignNotStartedException.class);
 
         body = campaign(200, 3, true);
-        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 200, 3));
+        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 200, 3, MemberGrade.ALL));
     }
 
     @Test
@@ -75,6 +76,17 @@ class CampaignClientTest {
         assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignNotFoundException.class);
         status = 500;
         assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignApiUnavailableException.class);
+    }
+
+    @Test
+    void 대상_등급을_읽고_없거나_모르는_등급이면_발급하지_않는다() {
+        body = campaign(100, 1, true).replace("[\"BASIC\",\"SILVER\",\"GOLD\",\"VIP\"]", "[\"PLATINUM\"]");
+        assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignApiUnavailableException.class);
+        body = "{\"couponId\":1,\"name\":\"c\",\"totalLimit\":100,\"perMemberLimit\":1,\"started\":true}";
+        assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignApiUnavailableException.class);
+
+        body = campaign(100, 1, true).replace("[\"BASIC\",\"SILVER\",\"GOLD\",\"VIP\"]", "[\"VIP\"]");
+        assertThat(client.getStarted(1L).eligibleGrades()).containsExactly(MemberGrade.VIP);
     }
 
     @Test
@@ -87,6 +99,6 @@ class CampaignClientTest {
 
     private static String campaign(long totalLimit, int perMemberLimit, boolean started) {
         return "{\"couponId\":1,\"name\":\"c\",\"totalLimit\":" + totalLimit + ",\"perMemberLimit\":" + perMemberLimit
-                + ",\"started\":" + started + "}";
+                + ",\"eligibleGrades\":[\"BASIC\",\"SILVER\",\"GOLD\",\"VIP\"],\"started\":" + started + "}";
     }
 }

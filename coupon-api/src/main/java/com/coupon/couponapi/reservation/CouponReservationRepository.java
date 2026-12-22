@@ -57,15 +57,20 @@ public class CouponReservationRepository {
         return "coupon:{" + couponId + "}:pending";
     }
 
-    /** 명세 ReserveAtomic(s). 같은 요청 ID 확인, 회원별 한도 확인, 총 한도 확인, 증가, 미확인 목록 추가를 Lua 스크립트 하나로 원자 실행한다. */
+    /**
+     * 명세 ReserveAtomic(s). 같은 요청 ID 확인, 자격 확인, 회원별 한도 확인, 총 한도 확인, 증가, 미확인 목록 추가를 Lua 스크립트 하나로 원자 실행한다.
+     *
+     * @param eligible 자격 판정 결과. false 면 새 자리는 선점하지 않고, 같은 요청 ID 로 앞서 선점한 자리만 재사용한다 (R05)
+     */
     @TlaAction("ReserveAtomic")
     @TlaConstant(value = "ReplayByRequestId", modelValue = "TRUE")
-    public Reservation reserveAtomic(Campaign campaign, String userId, String requestId) {
+    public Reservation reserveAtomic(Campaign campaign, String userId, String requestId,
+                                     @TlaConstant(value = "ReplayIneligible", modelValue = "TRUE") boolean eligible) {
         List<?> reply = redis.execute(RESERVE_ATOMIC,
                 List.of(redisSlotsKey(campaign.couponId()), redisCountKey(campaign.couponId()),
                         redisPendingKey(campaign.couponId())),
                 userId, Long.toString(campaign.totalLimit()), Integer.toString(campaign.perMemberLimit()),
-                requestId);
+                requestId, eligible ? "1" : "0");
         return Reservation.fromScript(reply);
     }
 

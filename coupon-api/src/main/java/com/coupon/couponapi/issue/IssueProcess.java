@@ -31,6 +31,10 @@ public final class IssueProcess {
     @TlaVariable("replaying")
     private boolean replaying;
 
+    /** 명세 R05 의 eligible[s]. 처리할 때의 등급이 캠페인의 대상 등급이었는가. */
+    @TlaVariable("eligible")
+    private boolean eligible;
+
     @TlaVariable("publishAttempts")
     private int publishAttempts;
 
@@ -48,9 +52,10 @@ public final class IssueProcess {
         return new IssueProcess(couponId, userId, requestId);
     }
 
-    /** CheckMember(s) 통과: "checkMember" -> "reserve". */
-    void toReserve() {
+    /** CheckMember(s) 통과, CheckEligibility(s): "checkMember" -> "reserve", eligible = 자격 판정 결과. */
+    void toReserve(boolean eligible) {
         expect(Phase.CHECK_MEMBER);
+        this.eligible = eligible;
         pc = Phase.RESERVE;
     }
 
@@ -75,13 +80,14 @@ public final class IssueProcess {
     }
 
     /** 명세 Finish(s): pc = "idle", req = NoUser, reqId = NoRequest, reqSlot = NoSlot, replaying = FALSE,
-     * publishAttempts = 0. */
+     * eligible = FALSE, publishAttempts = 0. */
     void finish() {
         pc = Phase.IDLE;
         req = null;
         reqId = null;
         reqSlot = 0;
         replaying = false;
+        eligible = false;
         publishAttempts = 0;
     }
 
@@ -104,6 +110,10 @@ public final class IssueProcess {
     /** 이 요청의 메시지가 이미 토픽에 있을 수 있는가. 그렇다면 선점을 되돌리면 안 된다. */
     public boolean mayBePublished() {
         return publishAttempts > 0 || replaying;
+    }
+
+    public boolean eligible() {
+        return eligible;
     }
 
     public int reqSlot() {

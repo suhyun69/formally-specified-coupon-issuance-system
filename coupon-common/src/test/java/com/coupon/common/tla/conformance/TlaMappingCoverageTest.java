@@ -22,7 +22,7 @@ class TlaMappingCoverageTest {
 
     @Test
     void 모든_변수가_구현되거나_모델_전용으로_분류된다() {
-        assertThat(union(TlaMapping.COMMON_VARIABLES, TlaMapping.COUPON_API_VARIABLES,
+        assertThat(union(TlaMapping.COMMON_VARIABLES, TlaMapping.MEMBER_API_VARIABLES, TlaMapping.COUPON_API_VARIABLES,
                 TlaMapping.COUPON_CONSUMER_VARIABLES, TlaMapping.MODEL_ONLY_VARIABLES.keySet()))
                 .containsExactlyInAnyOrderElementsOf(spec.variables());
     }

@@ -1,14 +1,16 @@
 package com.coupon.consumer.campaign;
 
+import com.coupon.common.member.MemberGrade;
 import com.coupon.consumer.domain.Campaign;
 import com.coupon.consumer.domain.CampaignRepository;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 캠페인 등록, 시작 전 한도 변경, 시작. 시작한 캠페인의 한도는 바꿀 수 없다. */
+/** 캠페인 등록, 시작 전 한도와 대상 등급 변경, 시작. 시작한 캠페인의 한도와 대상 등급은 바꿀 수 없다. */
 @Service
 public class CampaignService {
 
@@ -19,9 +21,10 @@ public class CampaignService {
     }
 
     @Transactional
-    public Campaign create(long couponId, String name, long totalLimit, int perMemberLimit) {
+    public Campaign create(long couponId, String name, long totalLimit, int perMemberLimit,
+                           Set<MemberGrade> eligibleGrades) {
         try {
-            return repository.saveAndFlush(new Campaign(couponId, name, totalLimit, perMemberLimit));
+            return repository.saveAndFlush(new Campaign(couponId, name, totalLimit, perMemberLimit, eligibleGrades));
         } catch (DataIntegrityViolationException e) {
             throw new CampaignConflictException("이미 있는 캠페인입니다: " + couponId);
         }
@@ -42,6 +45,15 @@ public class CampaignService {
         if (repository.changeLimitsIfNotStarted(couponId, totalLimit, perMemberLimit) == 0) {
             get(couponId); // 없으면 CampaignNotFoundException
             throw new CampaignConflictException("이미 시작한 캠페인의 한도는 바꿀 수 없습니다: " + couponId);
+        }
+        return get(couponId);
+    }
+
+    @Transactional
+    public Campaign changeEligibleGrades(long couponId, Set<MemberGrade> eligibleGrades) {
+        if (repository.changeEligibleGradesIfNotStarted(couponId, Campaign.toColumn(eligibleGrades)) == 0) {
+            get(couponId); // 없으면 CampaignNotFoundException
+            throw new CampaignConflictException("이미 시작한 캠페인의 대상 등급은 바꿀 수 없습니다: " + couponId);
         }
         return get(couponId);
     }

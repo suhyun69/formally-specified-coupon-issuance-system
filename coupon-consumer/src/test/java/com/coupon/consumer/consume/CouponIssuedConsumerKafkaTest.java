@@ -9,6 +9,7 @@ import static org.mockito.Mockito.reset;
 
 import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.event.CouponTopics;
+import com.coupon.common.member.MemberGrade;
 import com.coupon.common.tla.TlaInvariant;
 import com.coupon.consumer.campaign.CampaignService;
 import com.coupon.consumer.domain.Campaign;
@@ -199,7 +200,7 @@ class CouponIssuedConsumerKafkaTest {
     void 회원별_한도를_벗어난_자리나_시작하지_않은_캠페인의_이벤트는_발급하지_않는다() {
         long coupon = 600L;
         startCampaign(coupon, LIMIT, 1);
-        campaigns.saveAndFlush(new Campaign(601L, "시작 전", LIMIT, 1));
+        campaigns.saveAndFlush(new Campaign(601L, "시작 전", LIMIT, 1, MemberGrade.ALL));
 
         assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(coupon, "u1", 2, "r2")))
                 .isInstanceOf(InvalidIssueEventException.class);
@@ -253,7 +254,7 @@ class CouponIssuedConsumerKafkaTest {
     }
 
     private void startCampaign(long coupon, long totalLimit, int perMemberLimit) {
-        campaignService.create(coupon, "campaign-" + coupon, totalLimit, perMemberLimit);
+        campaignService.create(coupon, "campaign-" + coupon, totalLimit, perMemberLimit, MemberGrade.ALL);
         campaignService.start(coupon);
     }
 

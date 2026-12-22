@@ -1,5 +1,6 @@
 package com.coupon.consumer.domain;
 
+import com.coupon.common.member.MemberGrade;
 import com.coupon.common.tla.TlaConstant;
 import com.coupon.common.tla.TlaVariable;
 import jakarta.persistence.Column;
@@ -10,13 +11,17 @@ import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.data.domain.Persistable;
 
 /**
- * 캠페인 하나(쿠폰 한 종)의 한도와 발급 수. 명세의 인스턴스 하나에 해당하며, 두 한도의 유일한 원본이다.
+ * 캠페인 하나(쿠폰 한 종)의 한도, 대상 등급, 발급 수. 명세의 인스턴스 하나에 해당하며, 이 값들의 유일한 원본이다.
  *
- * <p>시작하기 전에만 한도를 바꿀 수 있다. 시작한 뒤에는 바뀌지 않으므로 명세가 한도를 상수로 둘 수 있고,
- * coupon-api 가 한도를 캐시해도 된다.
+ * <p>시작하기 전에만 한도와 대상 등급을 바꿀 수 있다. 시작한 뒤에는 바뀌지 않으므로 명세가 상수로 둘 수 있고,
+ * coupon-api 가 캐시해도 된다.
  *
  * <p>명세의 DbLimitGuard = TRUE 도 이 행이 구현한다. 발급 INSERT 와 같은 트랜잭션에서
  * {@code issued < total_limit} 조건으로 issued 를 1 올리고, 조건이 거짓이면(0행 갱신) 롤백한다.
@@ -43,6 +48,11 @@ public class Campaign implements Persistable<Long> {
     @Column(name = "per_member_limit", nullable = false)
     private int perMemberLimit;
 
+    /** 명세 R05 의 EligibleGrades. 쉼표로 이은 등급 이름. 이 열이 생기기 전의 캠페인은 null 이고 모든 등급이 대상이다. */
+    @TlaConstant("EligibleGrades")
+    @Column(name = "eligible_grades", length = 200)
+    private String eligibleGrades;
+
     /** 명세의 dbCount 를 DB 가 직접 세는 값. issued_coupon 의 행 수와 항상 같다. */
     @TlaVariable("dbCount")
     @Column(name = "issued", nullable = false)
@@ -58,11 +68,13 @@ public class Campaign implements Persistable<Long> {
     protected Campaign() {
     }
 
-    public Campaign(long couponId, String name, long totalLimit, int perMemberLimit) {
+    public Campaign(long couponId, String name, long totalLimit, int perMemberLimit,
+                    Set<MemberGrade> eligibleGrades) {
         this.couponId = couponId;
         this.name = name;
         this.totalLimit = totalLimit;
         this.perMemberLimit = perMemberLimit;
+        this.eligibleGrades = toColumn(eligibleGrades);
         this.issued = 0;
     }
 
@@ -93,6 +105,22 @@ public class Campaign implements Persistable<Long> {
 
     public int getPerMemberLimit() {
         return perMemberLimit;
+    }
+
+    public Set<MemberGrade> getEligibleGrades() {
+        if (eligibleGrades == null) {
+            return MemberGrade.ALL;
+        }
+        return Arrays.stream(eligibleGrades.split(",")).map(MemberGrade::valueOf)
+                .collect(Collectors.toCollection(() -> EnumSet.noneOf(MemberGrade.class)));
+    }
+
+    /** eligible_grades 열에 넣는 값. 대상 등급이 없는 캠페인은 만들 수 없다. */
+    public static String toColumn(Set<MemberGrade> grades) {
+        if (grades.isEmpty()) {
+            throw new IllegalArgumentException("대상 등급은 하나 이상이어야 합니다");
+        }
+        return grades.stream().sorted().map(MemberGrade::name).collect(Collectors.joining(","));
     }
 
     public long getIssued() {

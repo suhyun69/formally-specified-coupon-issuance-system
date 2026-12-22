@@ -10,5 +10,7 @@ public enum ReserveResult {
     /** FreeSlots(u) = {}: 회원별 한도만큼 이미 선점함 */
     MEMBER_LIMIT,
     /** redisCount >= Limit */
-    SOLD_OUT
+    SOLD_OUT,
+    /** ~eligible[s]: 대상 등급이 아니고, 같은 요청 ID 로 앞서 선점한 자리도 없음 (R05) */
+    NOT_ELIGIBLE
 }

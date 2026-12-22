@@ -3,14 +3,14 @@
 "1만 장 한도에서 10,001번째 쿠폰은 발급되지 않는다"는 성질을 TLA+로 먼저 명세하고 TLC로 검증했습니다. 그다음 명세의 액션·변수·상수 이름 그대로 구현한 MSA입니다.
 
 - Spring Boot 4.2.1, Java 25, Gradle 9.9.4 (start.spring.io 기본값)
-- 캠페인: 캠페인 하나에 쿠폰 한 종. 총 한도와 회원별 한도를 캠페인마다 정하고, 시작한 뒤에는 바꿀 수 없습니다
+- 캠페인: 캠페인 하나에 쿠폰 한 종. 총 한도와 회원별 한도, 발급 대상 등급을 캠페인마다 정하고, 시작한 뒤에는 바꿀 수 없습니다
 - Redis: 선점 카운터와 (회원, 자리)별 요청 ID, Lua 스크립트로 원자 선점
 - Kafka: 발급 이벤트 (at-least-once)
 - DB: 발급 기록과 캠페인별 한도(`campaign`). 한도의 최종 방어선입니다. 로컬에서는 H2를 씁니다
 
 ```
 client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membership──▶ member-api
-                                            │  (Request, CheckMember)
+                                            │  (Request, CheckMember, CheckEligibility)
                                             │
                                             ├─ Redis Lua ── ReserveAtomic / PublishFailCompensate
                                             │
@@ -24,7 +24,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 
 | 모듈 | 포트 | 역할 |
 |---|---|---|
-| `member-api` | 8081 | 회원 가입, 회원 여부 확인 (명세의 `Members`) |
+| `member-api` | 8081 | 회원 가입, 회원 여부와 등급 확인 (명세의 `Members`, `grade`) |
 | `coupon-api` | 8080 | 발급 요청, Redis 선점, Kafka 발행 (명세의 `Servers`) |
 | `coupon-consumer` | 8082 | 캠페인 관리, Kafka 소비, DB 저장과 DB 한도 확인 (명세의 `coupon-consumer + DB`) |
 | `coupon-common` | – | TLA+ 매핑 어노테이션, 이벤트 스키마, 명세 대조 테스트 도구 |
@@ -44,6 +44,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 | R03 멱등성. 동일 요청 재시도로 추가 발급되지 않음 | [`R03_Idempotency.tla`](spec/R03_Idempotency.tla) | `OneIssuePerRequest` |
 | R04 원자성. 발급 수량 차감과 쿠폰 생성의 성공·실패 일치 | [`R04_Atomicity.tla`](spec/R04_Atomicity.tla) | `QuantityMatchesCoupons` |
 | R04.5 선점 복구. Redis에만 남은 선점은 재시도가 없어도 언젠가 쿠폰이 됨 | [`R04_5_ReservationRecovery.tla`](spec/R04_5_ReservationRecovery.tla) | `NoStrandedReservation`, `ReservationsSettle` |
+| R05 발급 자격 검증. 대상이 아닌 회원에게 발급 금지 | [`R05_Eligibility.tla`](spec/R05_Eligibility.tla) | `OnlyEligibleIssued`, `NoFalseRejection` |
 
 ### R01 총 발급 한도
 
@@ -116,6 +117,20 @@ R04만 실행하려면 `./spec/tlc.sh r04`를 씁니다. 모델마다 1초 안�
 
 R04.5만 실행하려면 `./spec/tlc.sh r04.5`를 씁니다. 진행성은 Kafka와 Redis의 장애가 영원히 이어지지는 않는다고 가정합니다.
 
+### R05 발급 자격 검증
+
+| 모델 | 설계 | 결과 |
+|---|---|---|
+| `R05_Eligibility.cfg` | 안전한 설계. 회원 2명, 서버 2대. 처리 도중에도 등급이 바뀜 | 통과 |
+| `R05_Eligibility_Concurrent.cfg` | 안전한 설계. 같은 요청을 서버 3대가 동시에 처리하는 동안 등급이 바뀜 | 통과 |
+| `R05_Eligibility_RedisDataLoss.cfg` | 안전한 설계 + Redis 데이터 유실 장애 | 통과 |
+| `R05_Eligibility_NoCheck.cfg` | 등급을 확인하지 않음 (R04.5까지의 설계) | 대상이 아닌 회원에게 발급되는 반례 |
+| `R05_Eligibility_RejectReplay.cfg` | 대상이 아니면 앞선 선점을 보지 않고 거절 | 쿠폰이 발급될 요청을 거절하는 반례 |
+
+R05만 실행하려면 `./spec/tlc.sh r05`를 씁니다. 모델마다 몇 초 안에 끝납니다.
+
+대상은 회원 등급으로 정합니다. 등급은 `BASIC`, `SILVER`, `GOLD`, `VIP`이고, 캠페인마다 발급할 등급을 하나 이상 고릅니다. 자격은 요청을 처리할 때의 등급으로 판정하며, 그 뒤에 등급이 바뀌어도 발급을 취소하지 않습니다.
+
 ## 구현이 지키는 규칙
 
 명세가 통과한 근거이므로, 코드를 고칠 때도 지켜야 합니다.
@@ -124,10 +139,11 @@ R04.5만 실행하려면 `./spec/tlc.sh r04.5`를 씁니다. 진행성은 Kafka�
 2. **DB에는 `(coupon_id, member_id, slot)` 유니크 제약을 겁니다.** Kafka가 같은 메시지를 다시 전달해도 한 장만 남습니다. 자리 번호는 1부터 회원별 한도까지만 받으므로 이 제약이 회원별 한도의 최종 방어선이기도 합니다.
 3. **DB도 한도를 확인합니다.** 발급 INSERT와 같은 트랜잭션에서 `campaign.issued < total_limit`일 때만 1을 올리고, 아니면 롤백합니다. Redis가 데이터를 잃어도 DB가 10,001번째를 거절합니다.
 4. **확실한 실패에서만 선점을 되돌립니다.** Kafka 발행이 확실히 실패했고, 앞서 결과가 불확실한 시도도 없었고 재시도가 그 자리를 재사용한 적도 없는 경우입니다. 타임아웃처럼 기록 여부를 모르는 실패는 보상하지 않고 다시 발행합니다. 재시도를 다 써도 결과를 모르면 선점을 유지한 채 `PUBLISH_PENDING`으로 끝내고, 나머지는 복구 작업에 맡깁니다. 이때 쿠폰은 덜 발급될 수는 있어도 더 발급되지는 않습니다.
-5. **시작한 캠페인의 한도는 바꾸지 않습니다.** 명세는 두 한도를 상수로 두고, coupon-api는 시작한 캠페인의 한도를 캐시합니다. 시작 여부 확인과 한도 변경은 UPDATE 한 문장으로 처리합니다.
+5. **시작한 캠페인의 한도와 대상 등급은 바꾸지 않습니다.** 명세는 이 값들을 상수로 두고, coupon-api는 시작한 캠페인의 값을 캐시합니다. 시작 여부 확인과 변경은 UPDATE 한 문장으로 처리합니다.
 6. **같은 요청 ID에는 같은 자리를 돌려줍니다.** 재시도는 새 자리를 받지 않고 원래 자리로 같은 메시지를 다시 발행합니다. 앞선 요청이 발행 전에 죽었으면 이때 발급되고, 이미 발행됐으면 DB가 중복을 무시합니다. DB의 `(coupon_id, member_id, request_id)` 유니크 제약은 Redis가 요청 ID를 잃었을 때의 최종 방어선입니다.
 7. **수량 차감과 쿠폰 생성은 한 트랜잭션입니다.** `IssuedCouponWriter#insert`에서 두 SQL이 모두 성공해야 커밋하고, 하나라도 실패하면 둘 다 롤백합니다. 이 메서드 안에서 예외를 삼키거나 두 SQL을 다른 트랜잭션으로 나누면 안 됩니다.
 8. **선점은 발행이 확인될 때까지 미확인 목록에 둡니다.** 선점과 목록 추가는 같은 Lua 스크립트에서 하고, 브로커 ack를 받은 뒤에만 뺍니다. 복구 작업(`PendingReservationReconciler`)은 목록에 오래 남은 선점을 같은 요청 ID로 다시 발행하며, 실패해도 선점을 되돌리지 않습니다.
+9. **새 자리는 대상 등급인 요청만 선점합니다.** 등급은 캐시하지 않고 요청마다 `member-api`에서 읽으며, 읽지 못하면 선점하지 않고 5xx로 응답합니다. 대상이 아닌 요청은 `reserve_atomic.lua`가 같은 요청 ID의 선점이 없는지 확인한 뒤에 거절합니다. 이 확인보다 먼저 거절하면, 대상일 때 발급받고 재시도한 회원에게 "대상이 아님"이라고 잘못 답합니다.
 
 ## 테스트
 
@@ -182,18 +198,26 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 ./scripts/verify-reservation-recovery.sh
 ```
 
+발급 자격은 VIP 전용 캠페인에 VIP와 BASIC 회원이 섞여 요청하는 스크립트로 확인합니다. 발급 뒤 등급을 바꾸고 재시도하는 경우도 봅니다. 회원 등급을 바꾸고 끝나면 `BASIC`으로 되돌리므로 로컬에서만 실행하세요.
+
+```bash
+./scripts/verify-eligibility.sh
+```
+
 ## API
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| POST | `:8081/api/members` | `{"memberId","name"}` 회원 가입 |
-| GET | `:8081/api/members/{userId}/membership` | 회원 여부 |
-| POST | `:8082/api/campaigns` | `{"couponId","name","totalLimit","perMemberLimit"}` 캠페인 등록. `perMemberLimit`은 100까지 |
+| POST | `:8081/api/members` | `{"memberId","name","grade"}` 회원 가입. `grade`를 생략하면 `BASIC` |
+| PUT | `:8081/api/members/{memberId}/grade` | `{"grade"}` 등급 변경 |
+| GET | `:8081/api/members/{userId}/membership` | 회원 여부와 지금 등급. `member`, `grade` |
+| POST | `:8082/api/campaigns` | `{"couponId","name","totalLimit","perMemberLimit","eligibleGrades"}` 캠페인 등록. `perMemberLimit`은 100까지. `eligibleGrades`를 생략하면 모든 등급이 대상 |
 | GET | `:8082/api/campaigns/{couponId}` | 캠페인 조회 |
 | PUT | `:8082/api/campaigns/{couponId}/limits` | `{"totalLimit","perMemberLimit"}` 한도 변경. 시작했으면 409 |
+| PUT | `:8082/api/campaigns/{couponId}/eligible-grades` | `{"eligibleGrades"}` 대상 등급 변경. 시작했으면 409 |
 | GET | `:8082/api/campaigns/started` | 시작한 캠페인의 쿠폰 id 목록. 복구 작업이 씁니다 |
 | POST | `:8082/api/campaigns/{couponId}/start` | 캠페인 시작 |
-| POST | `:8080/api/coupons/{couponId}/issue` | `{"userId","requestId"}` 발급 요청. 둘 다 필수이고 `requestId`는 64자까지. 결과는 `ISSUED`, `PUBLISH_PENDING`, `NOT_MEMBER`, `MEMBER_LIMIT`, `SOLD_OUT`, `FAILED` 중 하나. 없는 캠페인은 404, 시작 전이면 409 |
+| POST | `:8080/api/coupons/{couponId}/issue` | `{"userId","requestId"}` 발급 요청. 둘 다 필수이고 `requestId`는 64자까지. 결과는 `ISSUED`, `PUBLISH_PENDING`, `NOT_MEMBER`, `NOT_ELIGIBLE`, `MEMBER_LIMIT`, `SOLD_OUT`, `FAILED` 중 하나. 없는 캠페인은 404, 시작 전이면 409 |
 | GET | `:8080/api/coupons/{couponId}/reservation` | `limit`, `perMemberLimit`, `redisCount`, `redisSlots`, `redisPending`(발행이 확인되지 않은 선점 수) |
 | GET | `:8082/api/issued-coupons/{couponId}/count` | `dbCount`, `dbLimit`, `campaignIssued` |
 | GET | `:8082/api/issued-coupons/{couponId}/members/{memberId}/count` | 회원별 발급 수. `issued`, `perMemberLimit` |
@@ -208,5 +232,7 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 - `PUBLISH_PENDING`으로 끝났거나 처리 도중 서버가 죽은 요청은 복구 작업이 이어서 발행합니다. 기본 설정으로는 선점한 지 1분이 지난 뒤이고, 그동안 `redisPending`에 나타납니다. Kafka 장애가 길어지면 그만큼 늦어집니다.
 - 계속 실패해 DLT로 간 메시지는 복구 작업의 대상이 아닙니다. 발행은 확인됐기 때문입니다. 원인을 해결한 뒤 DLT의 메시지를 `coupon-issued`로 다시 보내거나, 같은 요청 ID로 다시 요청해야 합니다.
 - Redis가 데이터를 잃으면 미확인 목록도 함께 잃습니다. 이때 아직 발행하지 않은 선점은 복구되지 않지만, 그 자리도 함께 풀립니다.
-- 캠페인에는 종료 시각이 없고, 캠페인 관리 API에는 인증이 없습니다.
+- 캠페인에는 종료 시각이 없고, 캠페인 관리 API와 회원 등급 변경 API에는 인증이 없습니다.
+- 자격은 `coupon-api`만 확인합니다. `coupon-issued` 토픽에 직접 쓴 메시지는 `coupon-consumer`가 등급을 확인하지 않고 처리합니다.
+- Redis가 선점 기록을 잃은 뒤 등급이 바뀐 회원이 재시도하면, 이미 쿠폰을 받았더라도 `NOT_ELIGIBLE`을 받습니다. 받은 쿠폰은 그대로 남습니다.
 - DB 한도에서 거절된 회원(`REJECTED_BY_DB_LIMIT`)은 coupon-api에서 `ISSUED` 응답을 받은 상태입니다. 이 사실을 사용자에게 알리는 기능은 아직 없습니다.

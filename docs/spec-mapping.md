@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 다섯 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 여섯 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -16,7 +16,7 @@
 | 명세 액션 | 모듈 | 코드 |
 |---|---|---|
 | `Request(s, u)` | coupon-api | `CouponIssueController#request`, `IssueProcess.request` |
-| `CheckMember(s)` | coupon-api → member-api | `MemberClient#checkMember` → `MemberController#membership`, `MemberService#isMember` |
+| `CheckMember(s)` | coupon-api → member-api | `MemberClient#checkMember` → `MemberController#membership`, `MemberService#findGrade` |
 | `ReserveAtomic(s)` | coupon-api | `CouponReservationRepository#reserveAtomic` + `scripts/reserve_atomic.lua` |
 | `Publish(s)` | coupon-api | `CouponEventPublisher#publish` → `PublishOutcome.ACKED` |
 | `PublishFailCompensate(s)` | coupon-api | `CouponIssueService#publishFailCompensate`, `CouponReservationRepository#publishFailCompensate` + `scripts/publish_fail_compensate.lua` |
@@ -215,3 +215,27 @@ R03의 요청 처리에 미확인 목록과 복구 작업을 더한 명세입니
 | `NoStrandedReservation`, `PendingOnlyReserved` | `ReserveAtomicRedisTest`, `CouponIssueServiceTest`, `PendingReservationReconcilerTest` |
 | `TopicOnlyReserved` | `ReserveAtomicRedisTest`: 복구 작업이 고른 자리는 보상하지 않음 |
 | `ReservationsSettle` | `PendingReservationReconcilerTest`, `scripts/verify-reservation-recovery.sh` |
+
+## R05 발급 자격 검증
+
+명세: [`spec/R05_Eligibility.tla`](../spec/R05_Eligibility.tla), 기준 모델: [`spec/R05_Eligibility.cfg`](../spec/R05_Eligibility.cfg)
+
+| R05 명세 | 코드 |
+|---|---|
+| `Grades` | `MemberGrade` (`BASIC`, `SILVER`, `GOLD`, `VIP`) |
+| `EligibleGrades` | `campaign.eligible_grades`. 원본은 coupon-consumer이고 coupon-api는 `CampaignClient`로 읽습니다. 시작한 뒤에는 `CampaignRepository#changeEligibleGradesIfNotStarted`가 변경을 막습니다 |
+| `grade` | member-api의 `member.grade` (`Member`). `NoGrade`는 회원이 아닌 경우이고 Java에서는 `Optional.empty()`입니다 |
+| `ChangeGrade(u, g)` | `MemberService#changeGrade` |
+| `CheckEligibility(s)`, `EligibilityCheck = TRUE` | `CouponIssueService#checkEligibility`. `pc`의 `checkMember` 단계에서 `CheckMember`와 같은 응답으로 판정합니다 |
+| `eligible` | `IssueProcess.eligible` |
+| `ReserveAtomic(s)`, `ReplayIneligible = TRUE` | `reserve_atomic.lua`가 같은 요청 ID의 선점을 먼저 찾고, 없을 때만 자격을 봅니다 |
+| `RepublishPending(r)` | `PendingReservationReconciler`. R04.5의 고르기와 발행을 한 단계로 합쳤고, 자격을 다시 묻지 않습니다 |
+| `approved`, `falseRejection`, `gradeChanges`, `MaxGradeChanges` | 모델 전용 |
+
+명세에서는 회원이 아닌 사용자도 자격이 없는 요청으로 선점 기록까지 확인하지만, 구현은 그 전에 `NOT_MEMBER`로 거절합니다. 탈퇴 기능이 없어서 회원이 아닌 사용자가 선점을 가지고 있을 수 없기 때문입니다. 탈퇴를 추가하면 이 부분도 `NOT_ELIGIBLE`처럼 선점 기록을 확인한 뒤 거절해야 합니다.
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `OnlyEligibleIssued` | `CouponIssueServiceTest`, `MemberApiTest`, `scripts/verify-eligibility.sh` |
+| `OnlyEligibleReserved` | `ReserveAtomicRedisTest`, `CouponIssueServiceTest` |
+| `NoFalseRejection` | `ReserveAtomicRedisTest`, `CouponIssueServiceTest` |

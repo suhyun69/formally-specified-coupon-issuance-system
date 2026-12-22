@@ -11,6 +11,7 @@ public record Reservation(ReserveResult result, int slot) {
 
     public static final Reservation MEMBER_LIMIT = new Reservation(ReserveResult.MEMBER_LIMIT, 0);
     public static final Reservation SOLD_OUT = new Reservation(ReserveResult.SOLD_OUT, 0);
+    public static final Reservation NOT_ELIGIBLE = new Reservation(ReserveResult.NOT_ELIGIBLE, 0);
 
     public static Reservation ok(int slot) {
         return new Reservation(ReserveResult.OK, slot);

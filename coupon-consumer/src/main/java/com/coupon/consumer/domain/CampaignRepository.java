@@ -37,6 +37,13 @@ public interface CampaignRepository extends JpaRepository<Campaign, Long> {
     int changeLimitsIfNotStarted(@Param("couponId") long couponId, @Param("totalLimit") long totalLimit,
                                  @Param("perMemberLimit") int perMemberLimit);
 
+    /** 시작하지 않은 캠페인의 대상 등급만 바꾼다. @return 0 이면 캠페인이 없거나 이미 시작함 */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Campaign c set c.eligibleGrades = :eligibleGrades "
+            + "where c.couponId = :couponId and c.startedAt is null")
+    int changeEligibleGradesIfNotStarted(@Param("couponId") long couponId,
+                                         @Param("eligibleGrades") String eligibleGrades);
+
     @Query("select c.couponId from Campaign c where c.startedAt is not null order by c.couponId")
     List<Long> findStartedCouponIds();
 

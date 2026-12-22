@@ -1,5 +1,6 @@
 package com.coupon.member.config;
 
+import com.coupon.common.member.MemberGrade;
 import com.coupon.member.domain.Member;
 import com.coupon.member.domain.MemberRepository;
 import java.util.ArrayList;
@@ -33,7 +34,7 @@ public class MemberSeeder implements ApplicationRunner {
         }
         List<Member> batch = new ArrayList<>(BATCH);
         for (int i = 1; i <= count; i++) {
-            batch.add(new Member("user-" + i, "user " + i));
+            batch.add(new Member("user-" + i, "user " + i, MemberGrade.BASIC));
             if (batch.size() == BATCH) {
                 memberRepository.saveAll(batch);
                 batch.clear();

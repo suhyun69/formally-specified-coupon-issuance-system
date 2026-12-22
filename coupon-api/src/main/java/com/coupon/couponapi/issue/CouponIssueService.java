@@ -1,6 +1,7 @@
 package com.coupon.couponapi.issue;
 
 import com.coupon.common.event.CouponIssuedEvent;
+import com.coupon.common.member.MemberGrade;
 import com.coupon.common.tla.TlaAction;
 import com.coupon.common.tla.TlaConstant;
 import com.coupon.couponapi.campaign.Campaign;
@@ -12,6 +13,7 @@ import com.coupon.couponapi.publish.PublishOutcome;
 import com.coupon.couponapi.reservation.CouponReservationRepository;
 import com.coupon.couponapi.reservation.Reservation;
 import com.coupon.couponapi.reservation.ReserveResult;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -23,11 +25,14 @@ import org.springframework.stereotype.Service;
  * 캠페인이 진행 중이 아니면 Request 로 받아들이지 않는다. 명세의 인스턴스는 시작한 캠페인 하나다.
  *
  * <pre>
- * Request -> CheckMember -> ReserveAtomic -> Publish -> SettleReservation
+ * Request -> CheckMember -> CheckEligibility -> ReserveAtomic -> Publish -> SettleReservation
  *                                         -> PublishFailCompensate       (첫 시도가 확실히 실패, 재시도 요청이 아님)
  *                                         -> PublishAmbiguousFailure ... (불확실한 실패, 재시도)
  *                                         -> PublishGiveUp               (이미 발행됐을 수 있어 선점을 유지한 채 포기)
  * </pre>
+ *
+ * 자격은 요청을 처리할 때의 회원 등급으로 판정하고, 그 뒤에 등급이 바뀌어도 발급을 취소하지 않는다 (R05).
+ * 토픽에는 자격을 확인하고 선점한 요청만 가므로 coupon-consumer 는 자격을 다시 확인하지 않는다.
  *
  * 같은 요청 ID 로 다시 요청하면 앞서 선점한 자리를 재사용해 같은 메시지를 다시 발행한다 (R03).
  * 앞선 요청이 발행 전에 죽었으면 이때 발급되고, 이미 발행됐으면 coupon-consumer 가 중복을 무시한다.
@@ -64,14 +69,15 @@ public class CouponIssueService {
         IssueProcess s = IssueProcess.request(couponId, userId, requestId);
 
         // CheckMember(s)
-        if (!memberClient.checkMember(s.req())) {
+        Optional<MemberGrade> grade = memberClient.checkMember(s.req());
+        if (grade.isEmpty()) {
             s.finish();
             return IssueResult.NOT_MEMBER;
         }
-        s.toReserve();
+        checkEligibility(s, campaign, grade.get());
 
         // ReserveAtomic(s)
-        Reservation reserved = reservations.reserveAtomic(campaign, s.req(), s.reqId());
+        Reservation reserved = reservations.reserveAtomic(campaign, s.req(), s.reqId(), s.eligible());
         return switch (reserved.result()) {
             case MEMBER_LIMIT -> {
                 s.finish();
@@ -81,11 +87,25 @@ public class CouponIssueService {
                 s.finish();
                 yield IssueResult.SOLD_OUT;
             }
+            case NOT_ELIGIBLE -> {
+                s.finish();
+                yield IssueResult.NOT_ELIGIBLE;
+            }
             case OK, REPLAYED -> {
                 s.toPublish(reserved.slot(), reserved.result() == ReserveResult.REPLAYED);
                 yield publishUntilDone(s);
             }
         };
+    }
+
+    /**
+     * 명세 R05 의 CheckEligibility(s). 대상이 아니어도 여기서 거절하지 않는다. 대상일 때 선점한 요청의 재시도라면
+     * 그 쿠폰은 이미 발급됐거나 곧 발급되므로, 선점 기록이 있는지 reserveAtomic 이 확인한 뒤에 거절한다.
+     */
+    @TlaAction("CheckEligibility")
+    @TlaConstant(value = "EligibilityCheck", modelValue = "TRUE")
+    void checkEligibility(IssueProcess s, Campaign campaign, MemberGrade grade) {
+        s.toReserve(campaign.eligibleGrades().contains(grade));
     }
 
     private IssueResult publishUntilDone(IssueProcess s) {
