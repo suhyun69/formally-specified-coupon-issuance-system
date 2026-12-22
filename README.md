@@ -47,6 +47,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 | R05 발급 자격 검증. 대상이 아닌 회원에게 발급 금지 | [`R05_Eligibility.tla`](spec/R05_Eligibility.tla) | `OnlyEligibleIssued`, `NoFalseRejection` |
 | R06 기간 검증. 발급 기간 외 신규 발급 금지 | [`R06_IssuePeriod.tla`](spec/R06_IssuePeriod.tla) | `NewReservationInPeriod`, `IssuedReservedInPeriod` |
 | R07 캠페인 상태 검증. 일시 중지 및 종료된 캠페인 발급 금지 | [`R07_CampaignState.tla`](spec/R07_CampaignState.tla) | `NoReservationAfterStop`, `IssuedReservedBeforeStop` |
+| R08 장애 복구. 발급 완료 후 응답 유실 시 기존 결과 반환 | [`R08_LostResponse.tla`](spec/R08_LostResponse.tla) | `ExistingResultReturned`, `IssuedNeverDenied` |
 
 ### R01 총 발급 한도
 
@@ -165,6 +166,21 @@ R07만 실행하려면 `./spec/tlc.sh r07`을 씁니다. 안전한 모델은 하
 
 보장하는 것은 "중지·종료 요청이 성공으로 응답한 뒤에는 새 자리가 선점되지 않는다"입니다. 그 전에 선점한 요청은 재시도, 장애 복구, DB 저장까지 끝까지 발급합니다. 중지는 재개할 수 있고 종료는 되돌릴 수 없습니다.
 
+### R08 장애 복구 (응답 유실)
+
+| 모델 | 설계 | 결과 |
+|---|---|---|
+| `R08_LostResponse.cfg` | 안전한 설계. 회원 2명이 1장을 두고 경쟁. Redis 유실, Kafka 실패, DB 확인 실패가 일어남 | 통과 |
+| `R08_LostResponse_Concurrent.cfg` | 안전한 설계. 한 회원의 같은 요청과 다른 요청을 서버 3대가 동시에 처리 | 통과 |
+| `R08_LostResponse_NoLookup.cfg` | DB를 확인하지 않음 (R07까지의 설계). Kafka 발행만 실패 | 발급된 요청에 "발급됨"이 아닌 답을 하는 반례 |
+| `R08_LostResponse_NoLookupDataLoss.cfg` | DB를 확인하지 않음 + Redis 데이터 유실 | 발급된 요청을 거절하는 반례 |
+| `R08_LostResponse_IgnoreLookupFailure.cfg` | DB를 확인하지 못했는데 원래 답을 그대로 함 | 발급된 요청을 거절하는 반례 |
+| `R08_LostResponse_LookupByUser.cfg` | 요청 ID가 아니라 회원으로 찾음 | 발급되지 않은 요청에 "발급됨"으로 답하는 반례 |
+
+R08만 실행하려면 `./spec/tlc.sh r08`을 씁니다. 모델마다 몇 초 안에 끝납니다.
+
+"발급 완료"는 DB에 쿠폰이 저장된 것입니다. 그 뒤에 같은 `requestId`로 재시도하면 Redis가 기록을 잃었거나, Kafka가 멈췄거나, 캠페인이 끝났어도 `ISSUED`로 답합니다.
+
 ## 구현이 지키는 규칙
 
 명세가 통과한 근거이므로, 코드를 고칠 때도 지켜야 합니다.
@@ -180,6 +196,7 @@ R07만 실행하려면 `./spec/tlc.sh r07`을 씁니다. 안전한 모델은 하
 9. **새 자리는 대상 등급인 요청만 선점합니다.** 등급은 캐시하지 않고 요청마다 `member-api`에서 읽으며, 읽지 못하면 선점하지 않고 5xx로 응답합니다. 대상이 아닌 요청은 `reserve_atomic.lua`가 같은 요청 ID의 선점이 없는지 확인한 뒤에 거절합니다. 이 확인보다 먼저 거절하면, 대상일 때 발급받고 재시도한 회원에게 "대상이 아님"이라고 잘못 답합니다.
 10. **발급 기간은 선점하는 Lua 스크립트 안에서 Redis 시계로 확인합니다.** `coupon-api`가 자기 시계로 미리 확인하면 서버마다 판정이 다를 수 있고, 확인한 뒤 선점하기 전에 종료 시각이 지날 수 있습니다. 자격과 마찬가지로 같은 요청 ID의 선점이 없는지 확인한 뒤에 거절합니다.
 11. **캠페인 상태는 정해진 시간(`coupon.campaign.state-lease`, 2초) 동안만 믿습니다.** `coupon-api`는 상태를 읽기 전의 Redis 시각부터 유효 시간을 세고, 만료 여부는 선점하는 Lua 스크립트가 확인합니다. 중지·종료는 DB에 저장한 뒤 이 시간과 여유(`stop-margin`)만큼 기다렸다가 응답합니다. 상태를 다시 읽지 못하면 새로 발급하지 않고 503으로 응답합니다.
+12. **`ISSUED`가 아닌 답을 하기 전에 DB에서 같은 요청의 쿠폰을 찾습니다.** 있으면 `ISSUED`로 답합니다. DB를 확인하지 못하면 거절하지 않고 503으로 응답해 재시도하게 합니다. 발급에 성공한 요청은 조회하지 않습니다.
 
 ## 테스트
 
@@ -252,6 +269,12 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 ./scripts/verify-campaign-state.sh
 ```
 
+응답 유실은 요청만 보내고 연결을 끊은 뒤 재시도하는 스크립트로 확인합니다. Kafka를 잠시 멈추고 해당 쿠폰의 Redis 키를 지웁니다.
+
+```bash
+./scripts/verify-lost-response.sh
+```
+
 ## API
 
 | 메서드 | 경로 | 설명 |
@@ -294,5 +317,6 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 - 중지·종료 요청이 응답 없이 끊기면 상태는 바뀌었을 수 있습니다. 같은 요청을 다시 보내면 완전히 멈춘 뒤에 응답합니다.
 - 캠페인 관리 API와 회원 등급 변경 API에는 인증이 없습니다.
 - 자격은 `coupon-api`만 확인합니다. `coupon-issued` 토픽에 직접 쓴 메시지는 `coupon-consumer`가 등급을 확인하지 않고 처리합니다.
-- Redis가 선점 기록을 잃은 뒤 등급이 바뀐 회원이 재시도하거나 발급 기간이 끝나거나 캠페인이 멈춘 뒤 재시도하면, 이미 쿠폰을 받았더라도 `NOT_ELIGIBLE`, `CLOSED`, `PAUSED`, `ENDED`를 받습니다. 받은 쿠폰은 그대로 남습니다.
+- Redis가 선점 기록을 잃었는데 쿠폰이 아직 DB에 저장되기 전(Kafka에 있는 동안)이면, 재시도가 거절될 수 있습니다. 쿠폰은 그대로 발급되고, 저장된 뒤 다시 재시도하면 `ISSUED`를 받습니다.
+- 거절할 때마다 `coupon-consumer`의 DB를 한 번 조회하므로, 매진 뒤 요청이 몰리면 그만큼 `coupon-consumer`에 부하가 갑니다.
 - DB 한도에서 거절된 회원(`REJECTED_BY_DB_LIMIT`)은 coupon-api에서 `ISSUED` 응답을 받은 상태입니다. 이 사실을 사용자에게 알리는 기능은 아직 없습니다.

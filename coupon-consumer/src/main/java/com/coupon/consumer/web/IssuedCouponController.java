@@ -6,6 +6,7 @@ import com.coupon.consumer.domain.IssuedCouponRepository;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -38,6 +39,20 @@ public class IssuedCouponController {
         Integer perMemberLimit = campaignRepository.findById(couponId).map(Campaign::getPerMemberLimit).orElse(null);
         return new MemberCountResponse(couponId, memberId,
                 repository.countByCouponIdAndMemberId(couponId, memberId), perMemberLimit);
+    }
+
+    /**
+     * coupon-api 가 재시도한 요청의 기존 결과를 찾는 엔드포인트 (R08). 발급되지 않았어도 200 이다.
+     * 값에 어떤 문자가 와도 되도록 경로가 아니라 쿼리로 받는다. 유니크 인덱스로 찾는다.
+     */
+    @GetMapping("/{couponId}/issued")
+    public IssuedResponse issued(@PathVariable long couponId, @RequestParam String memberId,
+                                 @RequestParam String requestId) {
+        return new IssuedResponse(
+                repository.existsByCouponIdAndMemberIdAndRequestId(couponId, memberId, requestId));
+    }
+
+    public record IssuedResponse(boolean issued) {
     }
 
     public record IssuedCountResponse(long couponId, long dbCount, Long dbLimit, Long campaignIssued) {

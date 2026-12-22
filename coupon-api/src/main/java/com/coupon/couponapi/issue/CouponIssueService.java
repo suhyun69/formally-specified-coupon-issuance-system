@@ -8,7 +8,9 @@ import com.coupon.couponapi.campaign.Campaign;
 import com.coupon.couponapi.campaign.CampaignClient;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignApiUnavailableException;
 import com.coupon.couponapi.config.CouponProperties;
+import com.coupon.couponapi.issue.IssuedResultClient.ResultUnavailableException;
 import com.coupon.couponapi.member.MemberClient;
+import com.coupon.couponapi.member.MemberClient.MemberApiUnavailableException;
 import com.coupon.couponapi.publish.CouponEventPublisher;
 import com.coupon.couponapi.publish.PublishOutcome;
 import com.coupon.couponapi.reservation.CouponReservationRepository;
@@ -17,6 +19,7 @@ import com.coupon.couponapi.reservation.ReserveResult;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -43,6 +46,9 @@ import org.springframework.stereotype.Service;
  * 같은 요청 ID 로 다시 요청하면 앞서 선점한 자리를 재사용해 같은 메시지를 다시 발행한다 (R03).
  * 앞선 요청이 발행 전에 죽었으면 이때 발급되고, 이미 발행됐으면 coupon-consumer 가 중복을 무시한다.
  *
+ * 발급이 끝난 뒤 응답이 유실돼 재시도한 요청에는 기존 결과(ISSUED)로 답한다. Redis 가 선점 기록을 잃었거나 Kafka 가
+ * 멈췄으면 위 규칙만으로는 다르게 답할 수 있으므로, ISSUED 가 아닌 답을 하기 전에 DB 를 확인한다 (R08).
+ *
  * 도중에 죽거나 포기한 선점은 Redis 의 미확인 목록에 남아 PendingReservationReconciler 가 이어서 발행한다 (R04.5).
  */
 @Service
@@ -57,22 +63,65 @@ public class CouponIssueService {
     private final MemberClient memberClient;
     private final CouponReservationRepository reservations;
     private final CouponEventPublisher publisher;
+    private final IssuedResultClient issuedResults;
     private final int maxPublishAttempts;
 
     public CouponIssueService(CampaignClient campaignClient,
                               MemberClient memberClient,
                               CouponReservationRepository reservations,
                               CouponEventPublisher publisher,
+                              IssuedResultClient issuedResults,
                               CouponProperties properties) {
         this.campaignClient = campaignClient;
         this.memberClient = memberClient;
         this.reservations = reservations;
         this.publisher = publisher;
+        this.issuedResults = issuedResults;
         this.maxPublishAttempts = properties.publish().maxAttempts();
     }
 
     public IssueResult issue(long couponId, @TlaConstant("Users") String userId,
                              @TlaConstant("RequestIds") String requestId) {
+        IssueResult result;
+        try {
+            result = process(couponId, userId, requestId);
+        } catch (MemberApiUnavailableException | DataAccessException e) {
+            // member-api 나 Redis 장애. 이미 발급된 요청이면 이 둘이 없어도 답할 수 있다.
+            if (isIssuedQuietly(couponId, userId, requestId)) {
+                return IssueResult.ISSUED;
+            }
+            throw e;
+        }
+        return result == IssueResult.ISSUED ? result : existingResultOr(result, couponId, userId, requestId);
+    }
+
+    /**
+     * 이미 발급된 요청이면 ISSUED, 아니면 원래 답.
+     * 명세 LookupFail(s): 확인하지 못했으면 거절하지 않고 예외(503)로 재시도하게 한다. PUBLISH_PENDING 은
+     * "발급되지 않음"이라는 뜻이 아니므로 그대로 답한다.
+     */
+    @TlaAction("LookupFail")
+    @TlaConstant(value = "UnavailableOnLookupFail", modelValue = "TRUE")
+    private IssueResult existingResultOr(IssueResult result, long couponId, String userId, String requestId) {
+        try {
+            return issuedResults.isIssued(couponId, userId, requestId) ? IssueResult.ISSUED : result;
+        } catch (ResultUnavailableException e) {
+            if (result == IssueResult.PUBLISH_PENDING) {
+                return result;
+            }
+            throw e;
+        }
+    }
+
+    private boolean isIssuedQuietly(long couponId, String userId, String requestId) {
+        try {
+            return issuedResults.isIssued(couponId, userId, requestId);
+        } catch (ResultUnavailableException e) {
+            return false; // 부르는 쪽이 원래 장애를 503 으로 알린다
+        }
+    }
+
+    private IssueResult process(long couponId, String userId, String requestId) {
         Campaign campaign = campaignClient.getStarted(couponId);
         IssueProcess s = IssueProcess.request(couponId, userId, requestId);
 

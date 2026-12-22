@@ -3,6 +3,7 @@ package com.coupon.couponapi.web;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignApiUnavailableException;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignNotFoundException;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignNotStartedException;
+import com.coupon.couponapi.issue.IssuedResultClient.ResultUnavailableException;
 import com.coupon.couponapi.member.MemberClient.MemberApiUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,14 @@ public class CouponApiExceptionHandler {
     public ProblemDetail campaignApiUnavailable(CampaignApiUnavailableException e) {
         log.warn("캠페인 조회 실패", e);
         return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "캠페인 정보를 확인할 수 없습니다");
+    }
+
+    /** 거절해도 되는지 확인하지 못했다. 이미 발급된 요청일 수 있으므로 거절하지 않고 재시도하게 한다 (R08). */
+    @ExceptionHandler(ResultUnavailableException.class)
+    public ProblemDetail resultUnavailable(ResultUnavailableException e) {
+        log.warn("발급 결과 조회 실패", e);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                "발급 여부를 확인할 수 없습니다. 같은 requestId 로 다시 시도하세요");
     }
 
     @ExceptionHandler(MemberApiUnavailableException.class)

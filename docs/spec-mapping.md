@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증), [R06(기간 검증)](#r06-기간-검증), [R07(캠페인 상태 검증)](#r07-캠페인-상태-검증)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 여덟 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증), [R06(기간 검증)](#r06-기간-검증), [R07(캠페인 상태 검증)](#r07-캠페인-상태-검증), [R08(응답 유실)](#r08-장애-복구-응답-유실)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 아홉 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -283,3 +283,21 @@ R03의 요청 처리에 미확인 목록과 복구 작업을 더한 명세입니
 | `IssuedReservedBeforeStop` | `CouponIssueServiceTest`, `scripts/verify-campaign-state.sh` |
 | `NoFalseRejection` | `ReserveAtomicRedisTest`: 멈춘 뒤의 재시도와 복구 |
 | `EndedIsFinal` | `CampaignServiceTest` |
+
+## R08 장애 복구 (응답 유실)
+
+명세: [`spec/R08_LostResponse.tla`](../spec/R08_LostResponse.tla), 기준 모델: [`spec/R08_LostResponse.cfg`](../spec/R08_LostResponse.cfg)
+
+| R08 명세 | 코드 |
+|---|---|
+| `outcome[s]`, `Decide` | `CouponIssueService#issue`의 결과. `"rejected"`는 매진, 회원별 한도, 자격, 기간, 상태에 따른 거절을 하나로 줄인 것 |
+| `LookupResult(s)`, `LookupBy = "request"` | `IssuedResultClient#isIssued` → `IssuedCouponController#issued` |
+| `LookupFail(s)`, `UnavailableOnLookupFail = TRUE` | `CouponIssueService#existingResultOr`. `ResultUnavailableException`은 503 |
+| `ServerCrash(s)` | 처리 도중의 장애. member-api나 Redis 장애로 끝날 때도 `issue`가 DB를 확인해 발급된 요청이면 `ISSUED`로 답합니다 |
+| `open`, `CloseCampaign`, `Answer(s)`, `issuedBefore`, `lookupFailed` | 모델 전용 |
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `ExistingResultReturned` | `CouponIssueServiceTest`, `scripts/verify-lost-response.sh` |
+| `IssuedNeverDenied` | `CouponIssueServiceTest`, `IssuedResultClientTest` |
+| `IssuedAnswerTrue` | `CouponIssueServiceTest`, `scripts/verify-lost-response.sh` |

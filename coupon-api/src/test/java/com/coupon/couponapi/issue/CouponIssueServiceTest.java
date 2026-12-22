@@ -22,7 +22,9 @@ import com.coupon.couponapi.campaign.Campaign;
 import com.coupon.couponapi.campaign.CampaignClient;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignNotStartedException;
 import com.coupon.couponapi.config.CouponProperties;
+import com.coupon.couponapi.issue.IssuedResultClient.ResultUnavailableException;
 import com.coupon.couponapi.member.MemberClient;
+import com.coupon.couponapi.member.MemberClient.MemberApiUnavailableException;
 import com.coupon.couponapi.publish.CouponEventPublisher;
 import com.coupon.couponapi.publish.PublishOutcome;
 import com.coupon.couponapi.reservation.CouponReservationRepository;
@@ -49,6 +51,7 @@ class CouponIssueServiceTest {
     private MemberClient memberClient;
     private CouponReservationRepository reservations;
     private CouponEventPublisher publisher;
+    private IssuedResultClient issuedResults;
     private CouponIssueService service;
 
     @BeforeEach
@@ -57,13 +60,14 @@ class CouponIssueServiceTest {
         memberClient = mock(MemberClient.class);
         reservations = mock(CouponReservationRepository.class);
         publisher = mock(CouponEventPublisher.class);
+        issuedResults = mock(IssuedResultClient.class);
         CouponProperties properties = new CouponProperties(
                 new CouponProperties.CampaignApi("http://localhost", Duration.ofSeconds(1)),
                 new CouponProperties.MemberApi("http://localhost", Duration.ofSeconds(1)),
                 new CouponProperties.Publish(MAX_PUBLISH_ATTEMPTS, Duration.ofSeconds(1)),
                 new CouponProperties.Topic(1, (short) 1),
                 new CouponProperties.Recovery(Duration.ofSeconds(1), Duration.ofSeconds(1)));
-        service = new CouponIssueService(campaignClient, memberClient, reservations, publisher, properties);
+        service = new CouponIssueService(campaignClient, memberClient, reservations, publisher, issuedResults, properties);
         when(campaignClient.getStarted(COUPON)).thenReturn(CAMPAIGN);
         when(memberClient.checkMember(anyString())).thenReturn(Optional.of(MemberGrade.BASIC));
         when(reservations.reserveAtomic(any(), anyString(), anyString(), anyBoolean())).thenReturn(Reservation.ok(SLOT));
@@ -257,6 +261,59 @@ class CouponIssueServiceTest {
         when(reservations.publishFailCompensate(COUPON, U, SLOT, REQUEST)).thenReturn(false);
 
         assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.PUBLISH_PENDING);
+    }
+
+    @Test
+    @TlaInvariant("ExistingResultReturned")
+    void 이미_발급된_요청의_재시도는_어떤_경우에도_ISSUED_다() {
+        when(issuedResults.isIssued(COUPON, U, REQUEST)).thenReturn(true);
+
+        // Redis 가 선점 기록을 잃어 거절되는 경우
+        for (Reservation rejected : java.util.List.of(Reservation.SOLD_OUT, Reservation.MEMBER_LIMIT,
+                Reservation.NOT_ELIGIBLE, Reservation.CLOSED, Reservation.PAUSED, Reservation.ENDED)) {
+            when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(rejected);
+            assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
+        }
+        // Kafka 가 멈춘 경우
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.replayed(SLOT));
+        when(publisher.publish(any())).thenReturn(PublishOutcome.AMBIGUOUS_FAILURE);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
+        // Redis 나 member-api 가 멈춘 경우
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("redis down"));
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
+        when(memberClient.checkMember(U)).thenThrow(new MemberApiUnavailableException(null));
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
+        when(memberClient.checkMember(anyString())).thenReturn(Optional.empty());
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
+    }
+
+    @Test
+    @TlaInvariant("IssuedNeverDenied")
+    void 발급_여부를_확인하지_못하면_거절하지_않는다() {
+        when(issuedResults.isIssued(COUPON, U, REQUEST)).thenThrow(new ResultUnavailableException(null));
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.SOLD_OUT);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.issue(COUPON, U, REQUEST))
+                .isInstanceOf(ResultUnavailableException.class);
+
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.replayed(SLOT));
+        when(publisher.publish(any())).thenReturn(PublishOutcome.AMBIGUOUS_FAILURE);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.PUBLISH_PENDING);
+
+        when(memberClient.checkMember(U)).thenThrow(new MemberApiUnavailableException(null)); // 원래 장애를 알린다
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.issue(COUPON, U, REQUEST))
+                .isInstanceOf(MemberApiUnavailableException.class);
+    }
+
+    @Test
+    @TlaInvariant("IssuedAnswerTrue")
+    void 발급에_성공한_요청은_DB_를_조회하지_않고_발급되지_않은_요청은_원래_답을_받는다() {
+        when(publisher.publish(any())).thenReturn(PublishOutcome.ACKED);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
+        verify(issuedResults, never()).isIssued(anyLong(), anyString(), anyString());
+
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.SOLD_OUT);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.SOLD_OUT);
     }
 
     @Test

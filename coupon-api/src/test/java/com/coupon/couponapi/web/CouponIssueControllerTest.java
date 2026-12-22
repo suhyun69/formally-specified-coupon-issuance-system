@@ -13,6 +13,7 @@ import com.coupon.couponapi.campaign.CampaignClient.CampaignNotFoundException;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignNotStartedException;
 import com.coupon.couponapi.issue.CouponIssueService;
 import com.coupon.couponapi.issue.IssueResult;
+import com.coupon.couponapi.issue.IssuedResultClient.ResultUnavailableException;
 import com.coupon.couponapi.member.MemberClient.MemberApiUnavailableException;
 import com.coupon.couponapi.reservation.CouponReservationRepository;
 import org.junit.jupiter.api.Test;
@@ -56,6 +57,12 @@ class CouponIssueControllerTest {
     void member_api_장애는_503() throws Exception {
         when(issueService.issue(anyLong(), anyString(), anyString()))
                 .thenThrow(new MemberApiUnavailableException(new RuntimeException("down")));
+        issue().andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void 발급_여부를_확인하지_못하면_503() throws Exception {
+        when(issueService.issue(anyLong(), anyString(), anyString())).thenThrow(new ResultUnavailableException(null));
         issue().andExpect(status().isServiceUnavailable());
     }
 
