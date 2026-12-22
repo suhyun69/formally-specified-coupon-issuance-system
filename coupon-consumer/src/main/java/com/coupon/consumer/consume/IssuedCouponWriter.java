@@ -12,7 +12,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 발급 한 건을 자기 트랜잭션에서 실행한다. 명세 ConsumeAndInsert 의 판정 순서와 같다.
  * <ol>
- *   <li>issued_coupon INSERT. (회원, 자리) 가 이미 있으면 유니크 제약 위반 -> 롤백 (IdempotentConsumer)</li>
+ *   <li>issued_coupon INSERT. (회원, 자리) 나 (회원, 요청 ID) 가 이미 있으면 유니크 제약 위반 -> 롤백
+ *       (IdempotentConsumer, DbRequestGuard)</li>
  *   <li>campaign 조건부 UPDATE. 총 한도에 닿았으면 0행 -> 롤백 (DbLimitGuard)</li>
  * </ol>
  * 둘 다 통과해야 커밋되므로 issued_coupon 행 수와 campaign.issued 는 항상 같다.
@@ -39,7 +40,7 @@ public class IssuedCouponWriter {
         if (event.slot() > campaign.getPerMemberLimit()) {
             throw new InvalidIssueEventException("회원별 한도를 벗어난 자리입니다: " + event);
         }
-        repository.saveAndFlush(new IssuedCoupon(event.couponId(), event.userId(), event.slot()));
+        repository.saveAndFlush(new IssuedCoupon(event.couponId(), event.userId(), event.slot(), event.requestId()));
         if (campaignRepository.incrementIfAvailable(event.couponId()) == 0) {
             throw new DbLimitReachedException(event);
         }

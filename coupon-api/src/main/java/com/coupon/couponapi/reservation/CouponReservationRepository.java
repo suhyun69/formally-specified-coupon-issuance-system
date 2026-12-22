@@ -19,8 +19,9 @@ import org.springframework.stereotype.Repository;
 @TlaConstant(value = "AtomicReserve", modelValue = "TRUE")
 public class CouponReservationRepository {
 
-    private static final RedisScript<Long> RESERVE_ATOMIC =
-            RedisScript.of(new ClassPathResource("scripts/reserve_atomic.lua"), Long.class);
+    @SuppressWarnings("rawtypes")
+    private static final RedisScript<List> RESERVE_ATOMIC =
+            RedisScript.of(new ClassPathResource("scripts/reserve_atomic.lua"), List.class);
     private static final RedisScript<Long> PUBLISH_FAIL_COMPENSATE =
             RedisScript.of(new ClassPathResource("scripts/publish_fail_compensate.lua"), Long.class);
 
@@ -42,21 +43,28 @@ public class CouponReservationRepository {
         return "coupon:{" + couponId + "}:slots";
     }
 
-    /** 명세 ReserveAtomic(s). 회원별 한도 확인, 총 한도 확인, 증가를 Lua 스크립트 하나로 원자 실행한다. */
+    /** 명세 ReserveAtomic(s). 같은 요청 ID 확인, 회원별 한도 확인, 총 한도 확인, 증가를 Lua 스크립트 하나로 원자 실행한다. */
     @TlaAction("ReserveAtomic")
-    public Reservation reserveAtomic(Campaign campaign, String userId) {
-        Long code = redis.execute(RESERVE_ATOMIC,
+    @TlaConstant(value = "ReplayByRequestId", modelValue = "TRUE")
+    public Reservation reserveAtomic(Campaign campaign, String userId, String requestId) {
+        List<?> reply = redis.execute(RESERVE_ATOMIC,
                 List.of(redisSlotsKey(campaign.couponId()), redisCountKey(campaign.couponId())),
-                userId, Long.toString(campaign.totalLimit()), Integer.toString(campaign.perMemberLimit()));
-        return Reservation.fromCode(code);
+                userId, Long.toString(campaign.totalLimit()), Integer.toString(campaign.perMemberLimit()),
+                requestId);
+        return Reservation.fromScript(reply);
     }
 
-    /** 명세 PublishFailCompensate(s) 의 Redis 부분. 보상했으면 true. */
+    /**
+     * 명세 PublishFailCompensate(s) 의 Redis 부분. 재사용된 적이 없는 자리만 되돌린다.
+     *
+     * @return 되돌렸으면 true. false 면 다른 서버가 재사용한 자리이거나 Redis 가 잃은 자리다
+     */
     @TlaAction("PublishFailCompensate")
-    public boolean publishFailCompensate(long couponId, String userId, int slot) {
+    @TlaConstant(value = "CompensateReplayed", modelValue = "FALSE")
+    public boolean publishFailCompensate(long couponId, String userId, int slot, String requestId) {
         Long removed = redis.execute(PUBLISH_FAIL_COMPENSATE,
                 List.of(redisSlotsKey(couponId), redisCountKey(couponId)),
-                slotMember(userId, slot));
+                slotField(userId, slot), requestId);
         return removed != null && removed == 1L;
     }
 
@@ -70,17 +78,17 @@ public class CouponReservationRepository {
     /** Cardinality(redisSlots). */
     @TlaVariable("redisSlots")
     public long redisSlotsSize(long couponId) {
-        Long size = redis.opsForSet().size(redisSlotsKey(couponId));
+        Long size = redis.opsForHash().size(redisSlotsKey(couponId));
         return size == null ? 0L : size;
     }
 
-    /** [user |-> userId, slot |-> slot] \in redisSlots. */
+    /** 회원의 이 자리가 선점돼 있는지. */
     public boolean isReserved(long couponId, String userId, int slot) {
-        return Boolean.TRUE.equals(redis.opsForSet().isMember(redisSlotsKey(couponId), slotMember(userId, slot)));
+        return Boolean.TRUE.equals(redis.opsForHash().hasKey(redisSlotsKey(couponId), slotField(userId, slot)));
     }
 
-    /** redisSlots 의 원소. slot 은 숫자뿐이라 userId 에 ':' 가 있어도 다른 원소와 겹치지 않는다. */
-    private static String slotMember(String userId, int slot) {
+    /** redisSlots Hash 의 필드. slot 은 숫자뿐이라 userId 에 ':' 가 있어도 다른 필드와 겹치지 않는다. */
+    private static String slotField(String userId, int slot) {
         return slot + ":" + userId;
     }
 }

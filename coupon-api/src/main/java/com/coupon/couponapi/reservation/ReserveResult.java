@@ -1,10 +1,12 @@
 package com.coupon.couponapi.reservation;
 
-/** 명세 ReserveAtomic(s) 의 세 갈래. */
+/** 명세 ReserveAtomic(s) 의 갈래. 순서가 reserve_atomic.lua 의 반환 코드(0부터)와 같아야 한다. */
 public enum ReserveResult {
 
-    /** redisSlots' = redisSlots \cup {m}, redisCount' = redisCount + 1 */
+    /** 새 자리를 선점. redisCount' = redisCount + 1 */
     OK,
+    /** 같은 요청 ID 로 앞서 선점한 자리를 재사용 (R02.5). 앞선 요청이 이미 발행했을 수 있다 */
+    REPLAYED,
     /** FreeSlots(u) = {}: 회원별 한도만큼 이미 선점함 */
     MEMBER_LIMIT,
     /** redisCount >= Limit */

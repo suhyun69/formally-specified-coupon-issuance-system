@@ -43,9 +43,10 @@ class TlaMappingCoverageTest {
 
     @Test
     void 파서가_명세의_핵심_이름을_읽는다() {
-        assertThat(spec.constants()).contains("Limit", "PerMemberLimit", "DbMemberGuard");
+        assertThat(spec.constants()).contains("Limit", "PerMemberLimit", "DbMemberGuard", "ReplayByRequestId");
         assertThat(spec.variables()).contains("redisCount", "dbCount", "publishAttempts");
         assertThat(spec.actions()).contains("ReserveAtomic", "ConsumeAndInsert").doesNotContain("Finish", "Init");
-        assertThat(spec.invariants()).contains("NoOverIssuance", "IssuedMonotonic", "MemberLimit", "SlotExclusive");
+        assertThat(spec.invariants()).contains("NoOverIssuance", "IssuedMonotonic", "MemberLimit", "SlotExclusive",
+                "OneIssuePerRequest");
     }
 }

@@ -79,13 +79,13 @@ class CouponIssuedConsumerKafkaTest {
     void 같은_이벤트가_여러_번_발행돼도_한_장만_발급된다() {
         long coupon = 100L;
         startCampaign(coupon, LIMIT, 1);
-        CouponIssuedEvent event = new CouponIssuedEvent(coupon, "u1", 1);
+        CouponIssuedEvent event = new CouponIssuedEvent(coupon, "u1", 1, "r1");
 
         send(event);
         await().atMost(Duration.ofSeconds(30)).until(() -> repository.countByCouponId(coupon) == 1);
         send(event);
         send(event);
-        send(new CouponIssuedEvent(coupon, "u2", 1));
+        send(new CouponIssuedEvent(coupon, "u2", 1, "r1"));
 
         await().atMost(Duration.ofSeconds(30)).until(() -> repository.countByCouponId(coupon) == 2);
         // 뒤늦게 처리되는 중복 메시지가 있어도 값이 바뀌지 않는다 (IssuedMonotonic + 중복 없음)
@@ -108,7 +108,7 @@ class CouponIssuedConsumerKafkaTest {
             return null;
         }).when(writer).insert(argThat(e -> e != null && e.couponId() == coupon));
 
-        send(new CouponIssuedEvent(coupon, "u1", 1));
+        send(new CouponIssuedEvent(coupon, "u1", 1, "r1"));
 
         await().atMost(Duration.ofSeconds(30)).until(crashed::get);
         await().during(Duration.ofSeconds(1)).atMost(Duration.ofSeconds(10))
@@ -124,9 +124,9 @@ class CouponIssuedConsumerKafkaTest {
         startCampaign(coupon, LIMIT, 1);
         List<CompletableFuture<?>> sends = new ArrayList<>();
         for (int i = 1; i <= LIMIT + 300; i++) {
-            sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i, 1)));
+            sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i, 1, "r1")));
             if (i % 10 == 0) {
-                sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i, 1)));
+                sends.add(sendAsync(new CouponIssuedEvent(coupon, "user-" + i, 1, "r1")));
             }
         }
         CompletableFuture.allOf(sends.toArray(CompletableFuture[]::new)).join();
@@ -148,7 +148,7 @@ class CouponIssuedConsumerKafkaTest {
         startCampaign(coupon, LIMIT, 1);
         List<Callable<InsertResult>> tasks = new ArrayList<>();
         for (int i = 1; i <= LIMIT + 500; i++) {
-            CouponIssuedEvent event = new CouponIssuedEvent(coupon, "user-" + i, 1);
+            CouponIssuedEvent event = new CouponIssuedEvent(coupon, "user-" + i, 1, "r1");
             tasks.add(() -> consumer.consumeAndInsert(event));
             if (i % 20 == 0) {
                 tasks.add(() -> consumer.consumeAndInsert(event)); // 같은 회원의 중복 메시지
@@ -179,10 +179,10 @@ class CouponIssuedConsumerKafkaTest {
         long coupon = 500L;
         startCampaign(coupon, LIMIT, 2);
         for (int round = 0; round < 3; round++) {
-            send(new CouponIssuedEvent(coupon, "u1", 1));
-            send(new CouponIssuedEvent(coupon, "u1", 2));
+            send(new CouponIssuedEvent(coupon, "u1", 1, "r1"));
+            send(new CouponIssuedEvent(coupon, "u1", 2, "r2"));
         }
-        send(new CouponIssuedEvent(coupon, "u2", 1)); // 같은 파티션의 마지막 메시지
+        send(new CouponIssuedEvent(coupon, "u2", 1, "r1")); // 같은 파티션의 마지막 메시지
 
         await().atMost(Duration.ofSeconds(30)).until(() -> repository.countByCouponIdAndMemberId(coupon, "u2") == 1);
         assertThat(repository.countByCouponIdAndMemberId(coupon, "u1")).isEqualTo(2);
@@ -196,16 +196,31 @@ class CouponIssuedConsumerKafkaTest {
         startCampaign(coupon, LIMIT, 1);
         campaigns.saveAndFlush(new Campaign(601L, "시작 전", LIMIT, 1));
 
-        assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(coupon, "u1", 2)))
+        assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(coupon, "u1", 2, "r2")))
                 .isInstanceOf(InvalidIssueEventException.class);
-        assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(601L, "u1", 1)))
+        assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(601L, "u1", 1, "r1")))
                 .isInstanceOf(InvalidIssueEventException.class);
-        assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(602L, "u1", 1)))
+        assertThatThrownBy(() -> consumer.consumeAndInsert(new CouponIssuedEvent(602L, "u1", 1, "r1")))
                 .isInstanceOf(InvalidIssueEventException.class);
 
         assertThat(repository.countByCouponId(coupon)).isZero();
         assertThat(repository.countByCouponId(601L)).isZero();
         assertThat(repository.countByCouponId(602L)).isZero();
+    }
+
+    @Test
+    @TlaInvariant({"OneIssuePerRequest", "MemberLimit"})
+    void Redis_가_요청_ID_를_잃어_같은_요청이_다른_자리로_와도_한_장만_발급된다() {
+        long coupon = 700L;
+        startCampaign(coupon, LIMIT, 2);
+        send(new CouponIssuedEvent(coupon, "u1", 1, "r1"));
+        send(new CouponIssuedEvent(coupon, "u1", 2, "r1")); // 유실 뒤의 재시도
+        send(new CouponIssuedEvent(coupon, "u2", 1, "r1")); // 요청 ID 는 회원마다 따로 본다
+
+        await().atMost(Duration.ofSeconds(30)).until(() -> repository.countByCouponIdAndMemberId(coupon, "u2") == 1);
+        assertThat(repository.countByCouponIdAndMemberId(coupon, "u1")).isEqualTo(1);
+        // 거절된 INSERT 는 campaign.issued 도 되돌린다
+        assertThat(campaigns.findById(coupon)).get().extracting(Campaign::getIssued).isEqualTo(2L);
     }
 
     private void startCampaign(long coupon, long totalLimit, int perMemberLimit) {

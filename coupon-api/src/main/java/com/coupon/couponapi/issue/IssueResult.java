@@ -6,7 +6,7 @@ import org.springframework.http.HttpStatus;
 public enum IssueResult {
 
     /**
-     * Publish(s): 선점 + 발행 성공. DB 저장은 coupon-consumer 가 비동기로 한다.
+     * Publish(s): 선점 + 발행 성공. 같은 요청 ID 로 재시도해도 이 결과다. DB 저장은 coupon-consumer 가 비동기로 한다.
      * Redis 가 데이터를 잃은 뒤라면 DB 한도 확인(DbLimitGuard)에서 거절될 수 있다.
      */
     ISSUED(HttpStatus.ACCEPTED),
@@ -18,7 +18,7 @@ public enum IssueResult {
     SOLD_OUT(HttpStatus.CONFLICT),
     /** PublishFailCompensate(s): 확실한 발행 실패, 선점을 되돌림. 다시 요청할 수 있다. */
     FAILED(HttpStatus.SERVICE_UNAVAILABLE),
-    /** PublishGiveUp(s): 발행 결과를 알 수 없음. 선점은 유지되며 발급되었을 수도 있다. */
+    /** PublishGiveUp(s): 발행 결과를 알 수 없음. 선점은 유지되며 발급되었을 수도 있다. 같은 요청 ID 로 다시 요청하면 된다. */
     PUBLISH_PENDING(HttpStatus.ACCEPTED);
 
     private final HttpStatus status;

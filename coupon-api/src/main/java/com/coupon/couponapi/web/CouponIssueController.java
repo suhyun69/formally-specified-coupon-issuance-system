@@ -33,14 +33,17 @@ public class CouponIssueController {
         this.reservations = reservations;
     }
 
-    /** 명세 Request(s, u): 사용자 u 의 발급 요청이 서버 s 에 도착. 같은 사용자가 여러 번 보내도 된다. */
+    /**
+     * 명세 Request(s, u, id): 사용자 u 의 발급 요청이 서버 s 에 도착.
+     * 새로 한 장을 요청할 때마다 새 requestId 를, 응답을 못 받아 재시도할 때는 같은 requestId 를 보낸다.
+     */
     @TlaAction("Request")
     @PostMapping("/issue")
     public ResponseEntity<IssueResponse> request(@PathVariable long couponId,
                                                  @Valid @RequestBody IssueRequest request) {
-        IssueResult result = issueService.issue(couponId, request.userId());
+        IssueResult result = issueService.issue(couponId, request.userId(), request.requestId());
         return ResponseEntity.status(result.status())
-                .body(new IssueResponse(couponId, request.userId(), result));
+                .body(new IssueResponse(couponId, request.userId(), request.requestId(), result));
     }
 
     /** 명세 변수 redisCount, redisSlots 관찰용. 불변식 RedisNoOverReserve, RedisConsistent 확인에 쓴다. */
@@ -51,10 +54,11 @@ public class CouponIssueController {
                 reservations.redisCount(couponId), reservations.redisSlotsSize(couponId));
     }
 
-    public record IssueRequest(@TlaConstant("Users") @NotBlank @Size(max = 64) String userId) {
+    public record IssueRequest(@TlaConstant("Users") @NotBlank @Size(max = 64) String userId,
+                               @TlaConstant("RequestIds") @NotBlank @Size(max = 64) String requestId) {
     }
 
-    public record IssueResponse(long couponId, String userId, IssueResult result) {
+    public record IssueResponse(long couponId, String userId, String requestId, IssueResult result) {
     }
 
     public record ReservationResponse(long couponId, long limit, int perMemberLimit,

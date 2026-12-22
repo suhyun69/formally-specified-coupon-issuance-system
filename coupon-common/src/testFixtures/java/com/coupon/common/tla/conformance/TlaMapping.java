@@ -4,7 +4,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * R01, R02 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
+ * R01, R02, R02.5 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
  * <ul>
  *   <li>각 모듈의 적합성 테스트는 자기 몫의 이름이 실제 코드에 어노테이션으로 붙어 있는지 확인한다.</li>
  *   <li>coupon-common 의 커버리지 테스트는 이 표가 명세의 모든 이름을 빠짐없이 덮는지 확인한다.</li>
@@ -48,7 +48,7 @@ public final class TlaMapping {
             "topic");
 
     public static final Set<String> COUPON_API_VARIABLES = Set.of(
-            "pc", "req", "reqSlot", "publishAttempts", "redisCount", "redisSlots");
+            "pc", "req", "reqId", "reqSlot", "replaying", "publishAttempts", "redisCount", "redisSlots");
 
     public static final Set<String> COUPON_CONSUMER_VARIABLES = Set.of(
             "offset", "redeliveries", "dbCount", "dbSlots", "dbMemberCount");
@@ -56,6 +56,7 @@ public final class TlaMapping {
     public static final Map<String, String> MODEL_ONLY_VARIABLES = Map.of(
             "seenCount", "잘못된 설계(ReadStock/WriteStock) 전용",
             "inFlight", "INSERT 후 오프셋 커밋 전 구간. Kafka 컨슈머 내부 상태라 코드 변수가 없다",
+            "requests", "도착한 요청 수. 모델 크기를 제한하기 위한 변수",
             "redisDataLosses", "장애 주입 횟수를 세는 모델 변수");
 
     // ---------------------------------------------------------------- 상수
@@ -64,15 +65,18 @@ public final class TlaMapping {
             "Members");
 
     public static final Set<String> COUPON_API_CONSTANTS = Set.of(
-            "Limit", "PerMemberLimit", "Users", "Servers", "MaxPublishAttempts", "AtomicReserve",
-            "CompensateOnAmbiguousFailure");
+            "Limit", "PerMemberLimit", "Users", "RequestIds", "Servers", "MaxPublishAttempts", "AtomicReserve",
+            "CompensateOnAmbiguousFailure", "ReplayByRequestId", "CompensateReplayed");
 
     public static final Set<String> COUPON_CONSUMER_CONSTANTS = Set.of(
-            "Limit", "PerMemberLimit", "MaxRedelivery", "IdempotentConsumer", "DbLimitGuard", "DbMemberGuard");
+            "Limit", "PerMemberLimit", "MaxRedelivery", "IdempotentConsumer", "DbLimitGuard", "DbMemberGuard",
+            "DbRequestGuard");
 
     public static final Map<String, String> MODEL_ONLY_CONSTANTS = Map.of(
             "InitialIssued", "모델 검사를 한도 근처에서 시작하기 위한 값. 운영에서는 0",
             "NoUser", "'처리 중인 사용자 없음'. Java 에서는 null",
+            "NoRequest", "'처리 중인 요청 없음'. Java 에서는 null",
+            "MaxRequests", "모델 크기 제한. 운영에서는 클라이언트가 몇 번이든 재시도할 수 있다",
             "MaxRedisDataLoss", "장애 주입 범위. 운영에서는 Redis 유실이 몇 번이든 일어날 수 있다고 본다");
 
     // ---------------------------------------------------------------- 불변식 / 성질
@@ -82,10 +86,11 @@ public final class TlaMapping {
 
     public static final Set<String> COUPON_API_INVARIANTS = Set.of(
             "RedisNoOverReserve", "RedisConsistent", "IssuedOnlyIfReserved", "TopicOnlyReserved",
-            "OnlyMembersIssued", "SlotExclusive");
+            "OnlyMembersIssued", "SlotExclusive", "OneReservationPerRequest");
 
     public static final Set<String> COUPON_CONSUMER_INVARIANTS = Set.of(
-            "NoOverIssuance", "NoDuplicateIssuance", "IssuedMonotonic", "MemberLimit", "NoDuplicateSlot");
+            "NoOverIssuance", "NoDuplicateIssuance", "IssuedMonotonic", "MemberLimit", "NoDuplicateSlot",
+            "OneIssuePerRequest");
 
     public static final Map<String, String> MODEL_ONLY_INVARIANTS = Map.of(
             "TypeOK", "Java 타입 시스템이 보장한다");

@@ -4,7 +4,7 @@
 
 - Spring Boot 4.2.1, Java 25, Gradle 9.9.4 (start.spring.io 기본값)
 - 캠페인: 캠페인 하나에 쿠폰 한 종. 총 한도와 회원별 한도를 캠페인마다 정하고, 시작한 뒤에는 바꿀 수 없습니다
-- Redis: 선점 카운터와 (회원, 자리) Set, Lua 스크립트로 원자 선점
+- Redis: 선점 카운터와 (회원, 자리)별 요청 ID, Lua 스크립트로 원자 선점
 - Kafka: 발급 이벤트 (at-least-once)
 - DB: 발급 기록과 캠페인별 한도(`campaign`). 한도의 최종 방어선입니다. 로컬에서는 H2를 씁니다
 
@@ -17,7 +17,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
                                             └─ Kafka coupon-issued ── Publish / PublishAmbiguousFailure / PublishGiveUp
                                                          │
                                                          ▼
-                                                 coupon-consumer ── issued_coupon (unique coupon_id, member_id, slot)
+                                                 coupon-consumer ── issued_coupon (unique coupon_id, member_id, slot / request_id)
                                                    (ConsumeAndInsert,  + campaign (issued < total_limit 일 때만 +1)
                                                     CommitOffset)
 ```
@@ -41,6 +41,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 |---|---|---|
 | R01 총 발급 한도 보장 | [`R01_CouponIssuance.tla`](spec/R01_CouponIssuance.tla) | `NoOverIssuance` |
 | R02 회원별 한도 보장. 동시에 여러 번 요청해도 회원별 한도 준수 | [`R02_PerMemberLimit.tla`](spec/R02_PerMemberLimit.tla) | `MemberLimit` |
+| R02.5 재시도 중복 발급 방지. 같은 요청을 몇 번 다시 보내도 한 장만 발급 | [`R02_5_RequestRetry.tla`](spec/R02_5_RequestRetry.tla) | `OneIssuePerRequest` |
 
 ### R01 총 발급 한도
 
@@ -77,15 +78,29 @@ R02만 실행하려면 `./spec/tlc.sh r02`를 씁니다. 모델마다 몇 초 �
 
 회원마다 1번부터 회원별 한도까지 자리(slot)가 있고, 발급 한 장이 한 자리를 차지합니다. 재전달된 메시지는 자리가 같으므로 새 발급과 구분됩니다.
 
+### R02.5 재시도 중복 발급 방지
+
+| 모델 | 설계 | 결과 |
+|---|---|---|
+| `R02_5_RequestRetry.cfg` | 안전한 설계. 회원 2명, 총 3장, 회원당 2장, 재시도 포함 요청 4번 | 통과 (약 30초) |
+| `R02_5_RequestRetry_Concurrent.cfg` | 안전한 설계. 같은 회원의 요청과 재시도를 서버 3대가 동시에 처리 | 통과 (약 1분 30초) |
+| `R02_5_RequestRetry_RedisDataLoss.cfg` | 안전한 설계 + Redis가 선점과 요청 ID를 잃는 장애 | 통과 (약 20초) |
+| `R02_5_RequestRetry_NoRequestId.cfg` | 요청 ID를 확인하지 않음 | 같은 요청으로 2장 반례 |
+| `R02_5_RequestRetry_CompensateReplayed.cfg` | 재시도가 재사용한 자리를 보상 | 발행된 쿠폰의 자리가 비는 반례 |
+| `R02_5_RequestRetry_RedisDataLossNoDbGuard.cfg` | Redis 데이터 유실 + DB가 요청 ID를 확인하지 않음 | 같은 요청으로 2장 반례 |
+
+R02.5만 실행하려면 `./spec/tlc.sh r02.5`를 씁니다.
+
 ## 구현이 지키는 규칙
 
 명세가 통과한 근거이므로, 코드를 고칠 때도 지켜야 합니다.
 
-1. **Redis 선점은 Lua 스크립트 하나로 처리합니다.** 회원의 빈 자리 확인, 총 한도 확인, 증가가 한 번에 원자적으로 실행됩니다 (`reserve_atomic.lua`). 보상(`publish_fail_compensate.lua`)은 `SREM`이 실제로 지웠을 때만 카운터를 줄입니다.
+1. **Redis 선점은 Lua 스크립트 하나로 처리합니다.** 같은 요청 ID 확인, 회원의 빈 자리 확인, 총 한도 확인, 증가가 한 번에 원자적으로 실행됩니다 (`reserve_atomic.lua`). 보상(`publish_fail_compensate.lua`)은 이 요청이 선점했고 재사용된 적 없는 자리를 실제로 지웠을 때만 카운터를 줄입니다.
 2. **DB에는 `(coupon_id, member_id, slot)` 유니크 제약을 겁니다.** Kafka가 같은 메시지를 다시 전달해도 한 장만 남습니다. 자리 번호는 1부터 회원별 한도까지만 받으므로 이 제약이 회원별 한도의 최종 방어선이기도 합니다.
 3. **DB도 한도를 확인합니다.** 발급 INSERT와 같은 트랜잭션에서 `campaign.issued < total_limit`일 때만 1을 올리고, 아니면 롤백합니다. Redis가 데이터를 잃어도 DB가 10,001번째를 거절합니다.
-4. **확실한 실패에서만 선점을 되돌립니다.** Kafka 발행이 확실히 실패했고, 앞서 결과가 불확실한 시도가 한 번도 없었던 경우입니다. 타임아웃처럼 기록 여부를 모르는 실패는 보상하지 않고 다시 발행합니다. 재시도를 다 써도 결과를 모르면 선점을 유지한 채 `PUBLISH_PENDING`으로 끝냅니다. 이때 쿠폰은 덜 발급될 수는 있어도 더 발급되지는 않습니다.
+4. **확실한 실패에서만 선점을 되돌립니다.** Kafka 발행이 확실히 실패했고, 앞서 결과가 불확실한 시도도 없었고 재시도가 그 자리를 재사용한 적도 없는 경우입니다. 타임아웃처럼 기록 여부를 모르는 실패는 보상하지 않고 다시 발행합니다. 재시도를 다 써도 결과를 모르면 선점을 유지한 채 `PUBLISH_PENDING`으로 끝냅니다. 이때 쿠폰은 덜 발급될 수는 있어도 더 발급되지는 않습니다.
 5. **시작한 캠페인의 한도는 바꾸지 않습니다.** 명세는 두 한도를 상수로 두고, coupon-api는 시작한 캠페인의 한도를 캐시합니다. 시작 여부 확인과 한도 변경은 UPDATE 한 문장으로 처리합니다.
+6. **같은 요청 ID에는 같은 자리를 돌려줍니다.** 재시도는 새 자리를 받지 않고 원래 자리로 같은 메시지를 다시 발행합니다. 앞선 요청이 발행 전에 죽었으면 이때 발급되고, 이미 발행됐으면 DB가 중복을 무시합니다. DB의 `(coupon_id, member_id, request_id)` 유니크 제약은 Redis가 요청 ID를 잃었을 때의 최종 방어선입니다.
 
 ## 테스트
 
@@ -120,7 +135,7 @@ docker compose up -d
 ./scripts/verify-no-over-issuance.sh
 ```
 
-검증 스크립트는 캠페인을 만들어 시작한 뒤, 회원 100명이 회원별 한도보다 많이 동시에 요청하고 이어서 회원 10,500명이 요청합니다. 그런 다음 총 한도와 회원별 한도, `redisCount = redisSlots`가 성립하는지, 시작 전 요청과 시작 뒤 한도 변경이 거절됐는지 확인합니다. 한도를 바꿔 실행할 수도 있습니다.
+검증 스크립트는 캠페인을 만들어 시작한 뒤, 회원 100명이 회원별 한도보다 많이 동시에 요청하고 다른 100명이 같은 요청 ID로 여러 번 요청합니다. 이어서 나머지 회원이 요청해 모두 10,500명이 됩니다. 그런 다음 총 한도와 회원별 한도, 요청당 한 장, `redisCount = redisSlots`가 성립하는지, 시작 전 요청과 시작 뒤 한도 변경이 거절됐는지 확인합니다. 한도를 바꿔 실행할 수도 있습니다.
 
 ```bash
 TOTAL_LIMIT=1000 PER_MEMBER_LIMIT=2 USERS=1200 ./scripts/verify-no-over-issuance.sh
@@ -142,15 +157,18 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 | GET | `:8082/api/campaigns/{couponId}` | 캠페인 조회 |
 | PUT | `:8082/api/campaigns/{couponId}/limits` | `{"totalLimit","perMemberLimit"}` 한도 변경. 시작했으면 409 |
 | POST | `:8082/api/campaigns/{couponId}/start` | 캠페인 시작 |
-| POST | `:8080/api/coupons/{couponId}/issue` | `{"userId"}` 발급 요청. 결과는 `ISSUED`, `PUBLISH_PENDING`, `NOT_MEMBER`, `MEMBER_LIMIT`, `SOLD_OUT`, `FAILED` 중 하나. 없는 캠페인은 404, 시작 전이면 409 |
+| POST | `:8080/api/coupons/{couponId}/issue` | `{"userId","requestId"}` 발급 요청. 둘 다 필수이고 `requestId`는 64자까지. 결과는 `ISSUED`, `PUBLISH_PENDING`, `NOT_MEMBER`, `MEMBER_LIMIT`, `SOLD_OUT`, `FAILED` 중 하나. 없는 캠페인은 404, 시작 전이면 409 |
 | GET | `:8080/api/coupons/{couponId}/reservation` | `limit`, `perMemberLimit`, `redisCount`, `redisSlots` |
 | GET | `:8082/api/issued-coupons/{couponId}/count` | `dbCount`, `dbLimit`, `campaignIssued` |
 | GET | `:8082/api/issued-coupons/{couponId}/members/{memberId}/count` | 회원별 발급 수. `issued`, `perMemberLimit` |
+
+`requestId`는 클라이언트가 정합니다(예: UUID). 쿠폰을 한 장 새로 요청할 때마다 새 값을 만들고, 응답을 못 받았거나 `PUBLISH_PENDING`, 5xx를 받아 재시도할 때는 같은 값을 보냅니다. 값은 캠페인과 회원별로 구분됩니다.
 
 ## 남은 한계
 
 - 모델 검사는 작은 규모(서버 2~3대, 회원 3~5명)에서 모든 실행 순서를 확인한 것입니다. 모든 규모에 대한 수학적 증명은 아닙니다.
 - 명세 대조 테스트는 이름이 일치하는지 확인합니다. 코드의 동작이 명세와 같은지는 단위·통합 테스트로 확인합니다.
-- 발급 요청 하나가 쿠폰 한 장입니다. 회원별 한도가 2장 이상이면 클라이언트가 응답을 못 받고 재시도할 때 한 장이 더 발급될 수 있습니다. 회원별 한도는 넘지 않습니다.
+- 중복 발급 방지는 클라이언트가 재시도할 때 같은 `requestId`를 보내야 동작합니다. 새 값을 보내면 새 요청으로 처리합니다. 이때도 회원별 한도는 넘지 않습니다.
+- `PUBLISH_PENDING`으로 끝났거나 처리 도중 서버가 죽은 요청은 클라이언트가 재시도해야 이어서 처리됩니다. 재시도가 없으면 선점만 남아 그만큼 덜 발급될 수 있습니다.
 - 캠페인에는 종료 시각이 없고, 캠페인 관리 API에는 인증이 없습니다.
 - DB 한도에서 거절된 회원(`REJECTED_BY_DB_LIMIT`)은 coupon-api에서 `ISSUED` 응답을 받은 상태입니다. 이 사실을 사용자에게 알리는 기능은 아직 없습니다.

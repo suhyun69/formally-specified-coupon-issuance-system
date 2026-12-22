@@ -1,9 +1,11 @@
 package com.coupon.couponapi.reservation;
 
+import java.util.List;
+
 /**
  * reserve_atomic.lua 의 결과.
  *
- * @param slot 선점한 자리 (1..PerMemberLimit). 선점하지 못했으면 0 (명세의 NoSlot)
+ * @param slot 선점했거나 재사용한 자리 (1..PerMemberLimit). 선점하지 못했으면 0 (명세의 NoSlot)
  */
 public record Reservation(ReserveResult result, int slot) {
 
@@ -14,14 +16,17 @@ public record Reservation(ReserveResult result, int slot) {
         return new Reservation(ReserveResult.OK, slot);
     }
 
-    /** 양수 = 선점한 자리, 0 = 회원별 한도, -1 = 매진. */
-    static Reservation fromCode(Long code) {
-        if (code == null || code < -1) {
-            throw new IllegalStateException("알 수 없는 reserve_atomic.lua 반환 값: " + code);
+    public static Reservation replayed(int slot) {
+        return new Reservation(ReserveResult.REPLAYED, slot);
+    }
+
+    /** 스크립트의 반환 값 {코드, slot}. 코드는 ReserveResult 의 순서와 같다. */
+    static Reservation fromScript(List<?> reply) {
+        if (reply == null || reply.size() != 2
+                || !(reply.get(0) instanceof Long code) || !(reply.get(1) instanceof Long slot)
+                || code < 0 || code >= ReserveResult.values().length) {
+            throw new IllegalStateException("알 수 없는 reserve_atomic.lua 반환 값: " + reply);
         }
-        if (code == 0) {
-            return MEMBER_LIMIT;
-        }
-        return code == -1 ? SOLD_OUT : ok(Math.toIntExact(code));
+        return new Reservation(ReserveResult.values()[code.intValue()], slot.intValue());
     }
 }

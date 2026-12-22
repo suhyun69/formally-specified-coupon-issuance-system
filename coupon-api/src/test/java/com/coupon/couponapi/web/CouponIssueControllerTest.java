@@ -49,36 +49,42 @@ class CouponIssueControllerTest {
 
     @Test
     void member_api_장애는_503() throws Exception {
-        when(issueService.issue(anyLong(), anyString()))
+        when(issueService.issue(anyLong(), anyString(), anyString()))
                 .thenThrow(new MemberApiUnavailableException(new RuntimeException("down")));
         issue().andExpect(status().isServiceUnavailable());
     }
 
     @Test
     void 진행_중이_아닌_캠페인() throws Exception {
-        when(issueService.issue(anyLong(), anyString())).thenThrow(new CampaignNotFoundException(1L));
+        when(issueService.issue(anyLong(), anyString(), anyString())).thenThrow(new CampaignNotFoundException(1L));
         issue().andExpect(status().isNotFound());
         org.mockito.Mockito.reset(issueService);
-        when(issueService.issue(anyLong(), anyString())).thenThrow(new CampaignNotStartedException(1L));
+        when(issueService.issue(anyLong(), anyString(), anyString())).thenThrow(new CampaignNotStartedException(1L));
         issue().andExpect(status().isConflict());
         org.mockito.Mockito.reset(issueService);
-        when(issueService.issue(anyLong(), anyString())).thenThrow(new CampaignApiUnavailableException(null));
+        when(issueService.issue(anyLong(), anyString(), anyString())).thenThrow(new CampaignApiUnavailableException(null));
         issue().andExpect(status().isServiceUnavailable());
     }
 
     @Test
     void userId_가_없으면_400() throws Exception {
-        mvc.perform(post("/api/coupons/1/issue").contentType(MediaType.APPLICATION_JSON).content("{}"))
+        mvc.perform(post("/api/coupons/1/issue").contentType(MediaType.APPLICATION_JSON).content("{\"requestId\":\"r1\"}"))
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void requestId_가_없으면_400() throws Exception {
+        mvc.perform(post("/api/coupons/1/issue").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"userId\":\"u1\"}")).andExpect(status().isBadRequest());
+    }
+
     private void expect(IssueResult result, int httpStatus) throws Exception {
-        when(issueService.issue(anyLong(), anyString())).thenReturn(result);
+        when(issueService.issue(anyLong(), anyString(), anyString())).thenReturn(result);
         issue().andExpect(status().is(httpStatus)).andExpect(jsonPath("$.result").value(result.name()));
     }
 
     private org.springframework.test.web.servlet.ResultActions issue() throws Exception {
         return mvc.perform(post("/api/coupons/1/issue").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"userId\":\"u1\"}"));
+                .content("{\"userId\":\"u1\",\"requestId\":\"r1\"}"));
     }
 }

@@ -33,6 +33,7 @@ class CouponIssueServiceTest {
 
     private static final long COUPON = 1L;
     private static final String U = "u1";
+    private static final String REQUEST = "r1";
     private static final int SLOT = 2;
     private static final Campaign CAMPAIGN = new Campaign(COUPON, 10_000, 2);
     private static final int MAX_PUBLISH_ATTEMPTS = 3;
@@ -57,17 +58,17 @@ class CouponIssueServiceTest {
         service = new CouponIssueService(campaignClient, memberClient, reservations, publisher, properties);
         when(campaignClient.getStarted(COUPON)).thenReturn(CAMPAIGN);
         when(memberClient.checkMember(anyString())).thenReturn(true);
-        when(reservations.reserveAtomic(any(), anyString())).thenReturn(Reservation.ok(SLOT));
+        when(reservations.reserveAtomic(any(), anyString(), anyString())).thenReturn(Reservation.ok(SLOT));
     }
 
     @Test
     void 시작하지_않은_캠페인이면_회원_확인도_선점도_하지_않는다() {
         when(campaignClient.getStarted(COUPON)).thenThrow(new CampaignNotStartedException(COUPON));
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.issue(COUPON, U))
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.issue(COUPON, U, REQUEST))
                 .isInstanceOf(CampaignNotStartedException.class);
         verify(memberClient, never()).checkMember(anyString());
-        verify(reservations, never()).reserveAtomic(any(), anyString());
+        verify(reservations, never()).reserveAtomic(any(), anyString(), anyString());
     }
 
     @Test
@@ -75,19 +76,19 @@ class CouponIssueServiceTest {
     void CheckMember_에서_거절되면_선점도_발행도_하지_않는다() {
         when(memberClient.checkMember(U)).thenReturn(false);
 
-        assertThat(service.issue(COUPON, U)).isEqualTo(IssueResult.NOT_MEMBER);
-        verify(reservations, never()).reserveAtomic(any(), anyString());
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.NOT_MEMBER);
+        verify(reservations, never()).reserveAtomic(any(), anyString(), anyString());
         verify(publisher, never()).publish(any());
     }
 
     @Test
     @TlaInvariant({"IssuedOnlyIfReserved", "TopicOnlyReserved"})
     void 선점에_실패하면_발행하지_않는다() {
-        when(reservations.reserveAtomic(CAMPAIGN, U)).thenReturn(Reservation.SOLD_OUT);
-        assertThat(service.issue(COUPON, U)).isEqualTo(IssueResult.SOLD_OUT);
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST)).thenReturn(Reservation.SOLD_OUT);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.SOLD_OUT);
 
-        when(reservations.reserveAtomic(CAMPAIGN, U)).thenReturn(Reservation.MEMBER_LIMIT);
-        assertThat(service.issue(COUPON, U)).isEqualTo(IssueResult.MEMBER_LIMIT);
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST)).thenReturn(Reservation.MEMBER_LIMIT);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.MEMBER_LIMIT);
 
         verify(publisher, never()).publish(any());
     }
@@ -96,18 +97,19 @@ class CouponIssueServiceTest {
     void Publish_ack_를_받으면_발급된다() {
         when(publisher.publish(any())).thenReturn(PublishOutcome.ACKED);
 
-        assertThat(service.issue(COUPON, U)).isEqualTo(IssueResult.ISSUED);
-        verify(publisher).publish(new CouponIssuedEvent(COUPON, U, SLOT));
-        verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt());
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
+        verify(publisher).publish(new CouponIssuedEvent(COUPON, U, SLOT, REQUEST));
+        verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt(), anyString());
     }
 
     @Test
     @TlaInvariant("RedisConsistent")
     void 첫_시도가_확실히_실패하면_PublishFailCompensate_로_선점을_되돌린다() {
         when(publisher.publish(any())).thenReturn(PublishOutcome.DEFINITE_FAILURE);
+        when(reservations.publishFailCompensate(COUPON, U, SLOT, REQUEST)).thenReturn(true);
 
-        assertThat(service.issue(COUPON, U)).isEqualTo(IssueResult.FAILED);
-        verify(reservations).publishFailCompensate(COUPON, U, SLOT);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.FAILED);
+        verify(reservations).publishFailCompensate(COUPON, U, SLOT, REQUEST);
     }
 
     @Test
@@ -119,8 +121,8 @@ class CouponIssueServiceTest {
                 .thenReturn(PublishOutcome.AMBIGUOUS_FAILURE)
                 .thenReturn(PublishOutcome.DEFINITE_FAILURE);
 
-        assertThat(service.issue(COUPON, U)).isEqualTo(IssueResult.PUBLISH_PENDING);
-        verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt());
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.PUBLISH_PENDING);
+        verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt(), anyString());
     }
 
     @Test
@@ -128,9 +130,9 @@ class CouponIssueServiceTest {
     void 불확실한_실패는_보상하지_않고_MaxPublishAttempts_까지_재발행한다() {
         when(publisher.publish(any())).thenReturn(PublishOutcome.AMBIGUOUS_FAILURE);
 
-        assertThat(service.issue(COUPON, U)).isEqualTo(IssueResult.PUBLISH_PENDING);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.PUBLISH_PENDING);
         verify(publisher, times(MAX_PUBLISH_ATTEMPTS)).publish(any());
-        verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt());
+        verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt(), anyString());
     }
 
     @Test
@@ -139,22 +141,51 @@ class CouponIssueServiceTest {
                 .thenReturn(PublishOutcome.AMBIGUOUS_FAILURE)
                 .thenReturn(PublishOutcome.ACKED);
 
-        assertThat(service.issue(COUPON, U)).isEqualTo(IssueResult.ISSUED);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
         verify(publisher, times(2)).publish(any());
-        verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt());
+        verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    @TlaInvariant("OneReservationPerRequest")
+    void 재시도는_앞서_선점한_자리로_같은_메시지를_다시_발행한다() {
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST)).thenReturn(Reservation.replayed(SLOT));
+        when(publisher.publish(any())).thenReturn(PublishOutcome.ACKED);
+
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
+        verify(publisher).publish(new CouponIssuedEvent(COUPON, U, SLOT, REQUEST));
+    }
+
+    @Test
+    @TlaInvariant("TopicOnlyReserved")
+    void 재시도의_발행이_확실히_실패해도_앞선_요청이_발행했을_수_있어_보상하지_않는다() {
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST)).thenReturn(Reservation.replayed(SLOT));
+        when(publisher.publish(any())).thenReturn(PublishOutcome.DEFINITE_FAILURE);
+
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.PUBLISH_PENDING);
+        verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    @TlaInvariant("TopicOnlyReserved")
+    void 처리하는_사이_재시도가_자리를_재사용했으면_FAILED_가_아니라_PUBLISH_PENDING_이다() {
+        when(publisher.publish(any())).thenReturn(PublishOutcome.DEFINITE_FAILURE);
+        when(reservations.publishFailCompensate(COUPON, U, SLOT, REQUEST)).thenReturn(false);
+
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.PUBLISH_PENDING);
     }
 
     @Test
     void IssueProcess_는_명세에_없는_전이를_거부한다() {
-        IssueProcess s = IssueProcess.request(COUPON, U);
+        IssueProcess s = IssueProcess.request(COUPON, U, REQUEST);
         assertThat(s.pc()).isEqualTo(Phase.CHECK_MEMBER);
         assertThat(s.pc().tlaValue()).isEqualTo("checkMember");
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> s.toPublish(SLOT))
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> s.toPublish(SLOT, false))
                 .isInstanceOf(IllegalStateException.class);
 
         s.toReserve();
-        s.toPublish(SLOT);
+        s.toPublish(SLOT, false);
         assertThat(s.reqSlot()).isEqualTo(SLOT);
         s.recordAmbiguousFailure();
         assertThat(s.publishAttempts()).isEqualTo(1);
@@ -162,6 +193,8 @@ class CouponIssueServiceTest {
         s.finish();
         assertThat(s.pc()).isEqualTo(Phase.IDLE);
         assertThat(s.req()).isNull();
+        assertThat(s.reqId()).isNull();
+        assertThat(s.mayBePublished()).isFalse();
         assertThat(s.reqSlot()).isZero();
         assertThat(s.publishAttempts()).isZero();
     }

@@ -156,7 +156,7 @@ MinOf(S)        == CHOOSE x \in S : \A y \in S : x <= y
 \* 서버 s 가 지금 처리 중인 발급 이벤트
 Message(s) == [user |-> req[s], slot |-> reqSlot[s]]
 
-\* Redis 선점 보상 (publish_fail_compensate.lua): SREM 이 실제로 지웠을 때만 DECR 한다.
+\* Redis 선점 보상 (publish_fail_compensate.lua): 자리를 실제로 지웠을 때만 DECR 한다.
 \* 그 사이 Redis 가 이 자리를 잃었으면 아무것도 하지 않는다. 이 조건이 없으면 카운터가 두 번 줄어
 \* RedisConsistent 가 깨진다 (TLC 가 Redis 유실 모델에서 찾은 경우).
 Compensate(m) ==
@@ -187,7 +187,7 @@ CheckMember(s) ==
 \* [안전한 설계] Redis Lua 스크립트: 하나의 원자 스텝
 \*   if 회원 u 의 빈 자리가 없음    -> MEMBER_LIMIT
 \*   elseif GET(count) >= Limit  -> SOLD_OUT
-\*   else 가장 작은 빈 자리를 SADD; INCR(count) -> OK
+\*   else 가장 작은 빈 자리를 HSET; INCR(count) -> OK
 ReserveAtomic(s) ==
     /\ AtomicReserve
     /\ pc[s] = "reserve"
@@ -213,7 +213,7 @@ ReadStock(s) ==
     /\ pc'        = [pc EXCEPT ![s] = "write"]
     /\ UNCHANGED <<req, publishAttempts, redisVars, kafkaVars, dbVars>>
 
-\* [잘못된 설계] 2단계: 읽어 둔 (이미 낡았을 수 있는) 값을 근거로 판단하고 INCR / SADD.
+\* [잘못된 설계] 2단계: 읽어 둔 (이미 낡았을 수 있는) 값을 근거로 판단하고 INCR / HSET.
 WriteStock(s) ==
     /\ pc[s] = "write"
     /\ IF reqSlot[s] = NoSlot \/ seenCount[s] >= Limit

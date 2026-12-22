@@ -19,4 +19,8 @@ public interface IssuedCouponRepository extends JpaRepository<IssuedCoupon, Long
     /** m \in dbSlots */
     @TlaVariable("dbSlots")
     boolean existsByCouponIdAndMemberIdAndSlot(long couponId, String memberId, int slot);
+
+    /** 같은 요청으로 이미 발급됐는가 (R02.5 의 DbRequestGuard). */
+    @TlaVariable("dbSlots")
+    boolean existsByCouponIdAndMemberIdAndRequestId(long couponId, String memberId, String requestId);
 }

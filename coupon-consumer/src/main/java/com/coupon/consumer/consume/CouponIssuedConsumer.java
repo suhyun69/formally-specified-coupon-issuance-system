@@ -51,7 +51,7 @@ public class CouponIssuedConsumer {
 
     /**
      * 명세 ConsumeAndInsert.
-     * IdempotentConsumer = TRUE 이므로 이미 발급된 (회원, 자리) 면 무시하고,
+     * IdempotentConsumer = TRUE 이므로 이미 발급된 자리나 이미 처리한 요청이면 무시하고,
      * DbLimitGuard = TRUE 이므로 DB 한도에 닿았으면 발급하지 않는다.
      */
     @TlaAction("ConsumeAndInsert")
@@ -64,8 +64,10 @@ public class CouponIssuedConsumer {
             log.error("DB 한도에 닿아 발급을 거절했습니다. Redis 와 DB 의 발급 수가 어긋났습니다: {}", event);
             return InsertResult.REJECTED_BY_DB_LIMIT;
         } catch (DataIntegrityViolationException e) {
-            if (repository.existsByCouponIdAndMemberIdAndSlot(event.couponId(), event.userId(), event.slot())) {
-                log.info("이미 발급된 자리라 무시합니다: {}", event);
+            if (repository.existsByCouponIdAndMemberIdAndSlot(event.couponId(), event.userId(), event.slot())
+                    || repository.existsByCouponIdAndMemberIdAndRequestId(
+                            event.couponId(), event.userId(), event.requestId())) {
+                log.info("이미 발급된 자리이거나 이미 처리한 요청이라 무시합니다: {}", event);
                 return InsertResult.DUPLICATE_IGNORED;
             }
             throw e;

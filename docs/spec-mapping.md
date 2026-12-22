@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. R02(회원별 한도)에만 있는 이름은 [맨 아래](#r02-회원별-한도)에 정리했습니다. 대조 테스트는 두 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R02.5(재시도 중복 발급 방지)](#r025-재시도-중복-발급-방지)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 세 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -30,13 +30,13 @@
 | `ConsumerCrash` | 모델 전용 | 커밋 전 컨슈머 종료. 리스너가 예외를 던지면 `DefaultErrorHandler`가 같은 메시지를 다시 전달합니다 |
 | `RedisDataLoss` | 모델 전용 | Redis가 선점 데이터를 잃는 장애. AOF 없는 재시작, 장애 조치 중 복제 지연, 키 삭제 등이 해당합니다. `scripts/verify-no-over-issuance.sh`의 `REDIS_LOSS_USERS`로 실제로 일으켜 볼 수 있습니다 |
 
-명세의 `Compensate(m)`는 액션이 아니라 보상 액션들이 쓰는 공용 정의입니다. `publish_fail_compensate.lua`가 이것을 구현합니다. `SREM`이 실제로 지웠을 때만 `DECR`하는 조건이 핵심인데, 이 조건이 없으면 Redis 유실 뒤 카운터가 두 번 줄어듭니다(TLC가 찾은 경우).
+명세의 `Compensate(m)`는 액션이 아니라 보상 액션들이 쓰는 공용 정의입니다. `publish_fail_compensate.lua`가 이것을 구현합니다. 자리를 실제로 지웠을 때만 `DECR`하는 조건이 핵심인데, 이 조건이 없으면 Redis 유실 뒤 카운터가 두 번 줄어듭니다(TLC가 찾은 경우).
 
 ### `ConsumeAndInsert`의 판정 순서 (`IssuedCouponWriter#insert`)
 
 | 순서 | 명세 | 코드 | 결과 |
 |---|---|---|---|
-| 1 | `IdempotentConsumer /\ m \in dbSlots` | `issued_coupon` INSERT가 유니크 제약 위반 → 롤백 | `DUPLICATE_IGNORED` |
+| 1 | `IdempotentConsumer /\ m \in dbSlots` | `issued_coupon` INSERT가 유니크 제약(자리 또는 요청 ID) 위반 → 롤백 | `DUPLICATE_IGNORED` |
 | 2 | `DbLimitGuard /\ dbCount >= Limit` | `campaign` 조건부 UPDATE가 0행 → `DbLimitReachedException` → 롤백 | `REJECTED_BY_DB_LIMIT` |
 | 3 | 그 밖 | 커밋 | `INSERTED` |
 
@@ -44,13 +44,15 @@
 
 ### 발행 결과별 갈래 (`CouponIssueService#publishUntilDone`)
 
-| `PublishOutcome` | `publishAttempts[s]` | 명세 액션 | 응답 |
+`replaying[s]`는 R02.5의 변수로, 재시도가 앞서 선점한 자리를 재사용했는지를 나타냅니다.
+
+| `PublishOutcome` | 조건 | 명세 액션 | 응답 |
 |---|---|---|---|
 | `ACKED` | 상관없음 | `Publish` | `ISSUED` (202) |
-| `DEFINITE_FAILURE` | `= 0` | `PublishFailCompensate` | `FAILED` (503) |
-| `DEFINITE_FAILURE` | `> 0` | `PublishGiveUp` | `PUBLISH_PENDING` (202) |
-| `AMBIGUOUS_FAILURE` | `< MaxPublishAttempts` | `PublishAmbiguousFailure` 뒤 재발행 | – |
-| (시도 전) | `= MaxPublishAttempts` | `PublishGiveUp` | `PUBLISH_PENDING` (202) |
+| `DEFINITE_FAILURE` | `publishAttempts[s] = 0`이고 `~replaying[s]` | `PublishFailCompensate` | `FAILED` (503). 그 사이 재시도가 자리를 재사용했으면 선점을 유지하고 `PUBLISH_PENDING` (202) |
+| `DEFINITE_FAILURE` | `publishAttempts[s] > 0` 또는 `replaying[s]` | `PublishGiveUp` | `PUBLISH_PENDING` (202) |
+| `AMBIGUOUS_FAILURE` | `publishAttempts[s] < MaxPublishAttempts` | `PublishAmbiguousFailure` 뒤 재발행 | – |
+| (시도 전) | `publishAttempts[s] = MaxPublishAttempts` | `PublishGiveUp` | `PUBLISH_PENDING` (202) |
 
 `DEFINITE_FAILURE`이면서 `publishAttempts > 0`인 경우는 TLC가 `TopicOnlyReserved` 위반으로 찾아낸 경우입니다. 앞선 불확실한 시도에서 메시지가 이미 기록됐을 수 있으므로 보상하면 안 됩니다.
 
@@ -63,7 +65,7 @@
 | `reqSlot` | coupon-api | `IssueProcess.reqSlot` (`NoSlot`이면 0) |
 | `publishAttempts` | coupon-api | `IssueProcess.publishAttempts` |
 | `redisCount` | coupon-api | Redis 키 `coupon:{id}:count` (`CouponReservationRepository#redisCountKey`, `#redisCount`) |
-| `redisSlots` | coupon-api | Redis 키 `coupon:{id}:slots`, 원소는 `slot:userId` (`#redisSlotsKey`, `#redisSlotsSize`) |
+| `redisSlots` | coupon-api | Redis Hash `coupon:{id}:slots`, 필드는 `slot:userId` (`#redisSlotsKey`, `#redisSlotsSize`) |
 | `topic` | common | Kafka 토픽 `coupon-issued` (`CouponTopics.COUPON_ISSUED`), 원소는 `CouponIssuedEvent` |
 | `offset` | coupon-consumer | 컨슈머 그룹 `coupon-consumer`의 커밋 오프셋 (`Acknowledgment`) |
 | `redeliveries` | coupon-consumer | `KafkaHeaders.DELIVERY_ATTEMPT` |
@@ -137,3 +139,24 @@ R01에도 있는 이름은 뜻이 같습니다. 다만 R01의 `redisSlots`, `dbS
 | `SlotExclusive` | `ReserveAtomicRedisTest`: 같은 회원이 동시에 200번 요청해도 서로 다른 자리만 한도까지 선점 |
 
 시작한 캠페인이 없거나 자리 번호가 한도를 벗어난 이벤트(`InvalidIssueEventException`)는 명세의 `Messages`에 없는 값입니다. 발급하지 않고 바로 DLT로 보냅니다.
+
+## R02.5 재시도 중복 발급 방지
+
+명세: [`spec/R02_5_RequestRetry.tla`](../spec/R02_5_RequestRetry.tla), 기준 모델: [`spec/R02_5_RequestRetry.cfg`](../spec/R02_5_RequestRetry.cfg)
+
+R01, R02에도 있는 이름은 뜻이 같습니다. 다만 R02.5의 액션, `Messages`, `redisSlots`, `dbSlots`에는 요청 ID가 더해지고, `redisSlots`는 재사용 여부(`replayed`)도 가집니다. 코드는 Redis Hash의 값에 둘을 함께 저장합니다(`0:요청ID`, 재사용된 뒤 `1:요청ID`). R02.5에만 있는 이름은 다음과 같습니다.
+
+| R02.5 명세 | 코드 |
+|---|---|
+| `RequestIds` | 요청 본문 `requestId` (`IssueRequest#requestId`), `CouponIssuedEvent#requestId` |
+| `reqId`, `replaying` | `IssueProcess.reqId`, `IssueProcess.replaying` |
+| `ReplayByRequestId = TRUE` | `CouponReservationRepository#reserveAtomic` → `ReserveResult.REPLAYED` |
+| `CompensateReplayed = FALSE` | `CouponReservationRepository#publishFailCompensate`, `IssueProcess#mayBePublished` |
+| `DbRequestGuard = TRUE` | 유니크 제약 `uk_issued_coupon_coupon_member_request` |
+| `requests`, `MaxRequests`, `NoRequest` | 모델 전용 |
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `OneIssuePerRequest` | `CouponIssuedConsumerKafkaTest`: 같은 요청이 다른 자리로 온 경우. `IssuedCouponRepositoryTest`, `ConsumeAndInsertTest`, `scripts/verify-no-over-issuance.sh` |
+| `OneReservationPerRequest` | `ReserveAtomicRedisTest`: 같은 요청을 동시에 200번 보내도 한 자리만 선점. `CouponIssueServiceTest` |
+| `TopicOnlyReserved` | `ReserveAtomicRedisTest`, `CouponIssueServiceTest`: 재사용된 자리는 보상하지 않음 |
