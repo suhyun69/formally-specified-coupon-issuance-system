@@ -18,7 +18,10 @@ public enum IssueResult {
     SOLD_OUT(HttpStatus.CONFLICT),
     /** PublishFailCompensate(s): 확실한 발행 실패, 선점을 되돌림. 다시 요청할 수 있다. */
     FAILED(HttpStatus.SERVICE_UNAVAILABLE),
-    /** PublishGiveUp(s): 발행 결과를 알 수 없음. 선점은 유지되며 발급되었을 수도 있다. 같은 요청 ID 로 다시 요청하면 된다. */
+    /**
+     * PublishGiveUp(s): 발행 결과를 알 수 없음. 선점은 유지되며 발급되었을 수도 있다.
+     * 다시 요청하지 않아도 복구 작업이 이어서 발행한다 (R04.5). 같은 요청 ID 로 다시 요청해도 된다.
+     */
     PUBLISH_PENDING(HttpStatus.ACCEPTED);
 
     private final HttpStatus status;

@@ -23,7 +23,7 @@ import org.springframework.stereotype.Service;
  * 캠페인이 진행 중이 아니면 Request 로 받아들이지 않는다. 명세의 인스턴스는 시작한 캠페인 하나다.
  *
  * <pre>
- * Request -> CheckMember -> ReserveAtomic -> Publish
+ * Request -> CheckMember -> ReserveAtomic -> Publish -> SettleReservation
  *                                         -> PublishFailCompensate       (첫 시도가 확실히 실패, 재시도 요청이 아님)
  *                                         -> PublishAmbiguousFailure ... (불확실한 실패, 재시도)
  *                                         -> PublishGiveUp               (이미 발행됐을 수 있어 선점을 유지한 채 포기)
@@ -31,6 +31,8 @@ import org.springframework.stereotype.Service;
  *
  * 같은 요청 ID 로 다시 요청하면 앞서 선점한 자리를 재사용해 같은 메시지를 다시 발행한다 (R03).
  * 앞선 요청이 발행 전에 죽었으면 이때 발급되고, 이미 발행됐으면 coupon-consumer 가 중복을 무시한다.
+ *
+ * 도중에 죽거나 포기한 선점은 Redis 의 미확인 목록에 남아 PendingReservationReconciler 가 이어서 발행한다 (R04.5).
  */
 @Service
 @TlaConstant("Servers")
@@ -97,7 +99,8 @@ public class CouponIssueService {
             switch (outcome) {
                 case ACKED -> {
                     // Publish(s)
-                    s.finish();
+                    s.toSettle();
+                    settleReservation(s, event);
                     return IssueResult.ISSUED;
                 }
                 case DEFINITE_FAILURE -> {
@@ -109,6 +112,21 @@ public class CouponIssueService {
         }
     }
 
+    /**
+     * 명세 SettleReservation(s): 발행이 확인된 선점을 미확인 목록에서 뺀다.
+     * 이미 발행됐으므로 여기서 실패해도 결과는 ISSUED 다. 목록에 남은 선점은 복구 작업이 한 번 더 발행하고,
+     * 중복은 coupon-consumer 가 무시한다.
+     */
+    @TlaAction("SettleReservation")
+    void settleReservation(IssueProcess s, CouponIssuedEvent event) {
+        try {
+            reservations.settlePending(event);
+        } catch (RuntimeException e) {
+            log.warn("발행은 됐지만 미확인 목록에서 빼지 못했습니다. 복구 작업이 한 번 더 발행합니다: {}", event, e);
+        }
+        s.finish();
+    }
+
     /** 명세 PublishFailCompensate(s): 가드 publishAttempts[s] = 0 /\ ~replaying[s]. */
     @TlaAction("PublishFailCompensate")
     IssueResult publishFailCompensate(IssueProcess s) {
@@ -116,8 +134,8 @@ public class CouponIssueService {
             throw new IllegalStateException("이미 발행됐을 수 있는 선점은 보상할 수 없습니다");
         }
         if (!reservations.publishFailCompensate(s.couponId(), s.req(), s.reqSlot(), s.reqId())) {
-            // 그 사이 같은 요청 ID 의 재시도가 이 자리를 재사용했다(또는 Redis 가 자리를 잃었다).
-            log.warn("coupon {} user {} slot {}: 재시도가 재사용한 자리라 선점을 유지합니다",
+            // 그 사이 같은 요청 ID 의 재시도나 복구 작업이 이 자리를 재사용했다(또는 Redis 가 자리를 잃었다).
+            log.warn("coupon {} user {} slot {}: 재시도나 복구 작업이 재사용한 자리라 선점을 유지합니다",
                     s.couponId(), s.req(), s.reqSlot());
             s.finish();
             return IssueResult.PUBLISH_PENDING;
@@ -135,13 +153,13 @@ public class CouponIssueService {
                 s.couponId(), s.req(), s.publishAttempts(), maxPublishAttempts);
     }
 
-    /** 명세 PublishGiveUp(s): 가드 publishAttempts[s] > 0 \/ replaying[s]. 선점을 유지한다. */
+    /** 명세 PublishGiveUp(s): 가드 publishAttempts[s] > 0 \/ replaying[s]. 선점을 유지한다. 미확인 목록에 남아 복구 작업이 이어받는다. */
     @TlaAction("PublishGiveUp")
     IssueResult publishGiveUp(IssueProcess s) {
         if (!s.mayBePublished()) {
             throw new IllegalStateException("발행됐을 가능성이 없는 선점은 포기할 수 없습니다");
         }
-        log.error("coupon {} user {} slot {}: Kafka 발행 결과를 확인하지 못해 선점을 유지한 채 포기합니다. 같은 요청 ID 로 재시도하거나 대사(reconciliation) 필요",
+        log.error("coupon {} user {} slot {}: Kafka 발행 결과를 확인하지 못해 선점을 유지한 채 포기합니다. 복구 작업이 다시 발행합니다",
                 s.couponId(), s.req(), s.reqSlot());
         s.finish();
         return IssueResult.PUBLISH_PENDING;

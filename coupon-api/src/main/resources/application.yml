@@ -38,6 +38,11 @@ coupon:
   topic:
     partitions: 3
     replicas: 1
+  recovery:
+    # Redis 에만 남은 선점(PUBLISH_PENDING, 처리 도중 종료)을 찾아 다시 발행하는 간격.
+    interval: 10s
+    # 선점한 지 이만큼 지난 것만 복구한다. publish.max-attempts * publish.ack-timeout(36초)보다 길게 둔다.
+    min-age: 60s
 
 management:
   endpoints:

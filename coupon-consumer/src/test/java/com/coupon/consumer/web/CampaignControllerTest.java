@@ -64,6 +64,15 @@ class CampaignControllerTest {
                 .andExpect(status().isConflict());
     }
 
+    @Test
+    void 시작한_캠페인_목록을_돌려준다() throws Exception {
+        when(service.startedCouponIds()).thenReturn(java.util.List.of(1L, 7L));
+        mvc.perform(get("/api/campaigns/started"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0]").value(1))
+                .andExpect(jsonPath("$[1]").value(7));
+    }
+
     private void create(String body, int expected) throws Exception {
         mvc.perform(post("/api/campaigns").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().is(expected));

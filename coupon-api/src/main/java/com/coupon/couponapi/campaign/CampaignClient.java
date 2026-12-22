@@ -2,6 +2,7 @@ package com.coupon.couponapi.campaign;
 
 import com.coupon.couponapi.config.CouponProperties;
 import java.net.http.HttpClient;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -52,6 +53,20 @@ public class CampaignClient {
         Campaign campaign = new Campaign(couponId, response.totalLimit(), response.perMemberLimit());
         started.put(couponId, campaign);
         return campaign;
+    }
+
+    /**
+     * 시작한 캠페인의 쿠폰 id 목록. 복구 작업이 확인할 대상이다. 새 캠페인이 생기므로 캐시하지 않는다.
+     *
+     * @throws CampaignApiUnavailableException 목록을 읽을 수 없음
+     */
+    public List<Long> startedCouponIds() {
+        try {
+            Long[] ids = restClient.get().uri("/api/campaigns/started").retrieve().body(Long[].class);
+            return ids == null ? List.of() : List.of(ids);
+        } catch (RestClientException e) {
+            throw new CampaignApiUnavailableException(e);
+        }
     }
 
     private CampaignResponse fetch(long couponId) {

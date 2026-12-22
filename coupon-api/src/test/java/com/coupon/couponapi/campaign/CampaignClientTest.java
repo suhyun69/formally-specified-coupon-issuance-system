@@ -29,7 +29,7 @@ class CampaignClientTest {
     @BeforeEach
     void start() throws Exception {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        server.createContext("/api/campaigns/1", exchange -> {
+        server.createContext("/api/campaigns/", exchange -> {
             calls.incrementAndGet();
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
@@ -43,7 +43,8 @@ class CampaignClientTest {
                 new CouponProperties.CampaignApi(url, Duration.ofSeconds(2)),
                 new CouponProperties.MemberApi(url, Duration.ofSeconds(2)),
                 new CouponProperties.Publish(1, Duration.ofSeconds(1)),
-                new CouponProperties.Topic(1, (short) 1)));
+                new CouponProperties.Topic(1, (short) 1),
+                new CouponProperties.Recovery(Duration.ofSeconds(1), Duration.ofSeconds(1))));
     }
 
     @AfterEach
@@ -74,6 +75,14 @@ class CampaignClientTest {
         assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignNotFoundException.class);
         status = 500;
         assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignApiUnavailableException.class);
+    }
+
+    @Test
+    void 시작한_캠페인_목록을_읽는다() {
+        body = "[1,7]";
+        assertThat(client.startedCouponIds()).containsExactly(1L, 7L);
+        status = 500;
+        assertThatThrownBy(() -> client.startedCouponIds()).isInstanceOf(CampaignApiUnavailableException.class);
     }
 
     private static String campaign(long totalLimit, int perMemberLimit, boolean started) {

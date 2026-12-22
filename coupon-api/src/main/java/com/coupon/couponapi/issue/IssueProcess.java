@@ -62,6 +62,12 @@ public final class IssueProcess {
         this.replaying = replaying;
     }
 
+    /** Publish(s): "publish" -> "settle". */
+    void toSettle() {
+        expect(Phase.PUBLISH);
+        pc = Phase.SETTLE;
+    }
+
     /** PublishAmbiguousFailure(s): pc 는 "publish" 로 남고 publishAttempts[s] 가 1 증가. */
     void recordAmbiguousFailure() {
         expect(Phase.PUBLISH);

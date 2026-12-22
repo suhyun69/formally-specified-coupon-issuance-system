@@ -5,6 +5,7 @@
 #   QuantityMatchesCoupons  차감된 수량(campaign.issued) = 생성된 쿠폰 수(dbCount)
 #   RedisNoOverReserve  redisCount <= Limit
 #   RedisConsistent     redisCount  = Cardinality(redisSlots)
+#   (미확인 선점 없음)     장애가 없었으면 모든 선점의 발행이 확인됨
 #   MemberLimit         같은 회원이 동시에 여러 번 요청해도 PerMemberLimit 장까지만
 #   OneIssuePerRequest  같은 요청 ID 로 동시에, 매진 뒤에 다시 보내도 한 장만
 #   (한도 고정)          시작한 캠페인의 한도 변경은 거절됨
@@ -113,7 +114,7 @@ wait_consumer
 loss_accepted=0
 if (( REDIS_LOSS_USERS > 0 )); then
   echo ">> RedisDataLoss: coupon:{$COUPON_ID}:* 키를 지웁니다"
-  $REDIS_CLI DEL "coupon:{$COUPON_ID}:count" "coupon:{$COUPON_ID}:slots" > /dev/null
+  $REDIS_CLI DEL "coupon:{$COUPON_ID}:count" "coupon:{$COUPON_ID}:slots" "coupon:{$COUPON_ID}:pending" > /dev/null
   first=$(( USERS + 1 ))
   last=$(( USERS + REDIS_LOSS_USERS ))
   seq "$first" "$last" | awk '{ print $1, "r0" }' | request > "$work/loss"
@@ -125,11 +126,12 @@ fi
 
 reservation=$(curl -fsS "$COUPON_API/api/coupons/$COUPON_ID/reservation")
 redis_count=$(echo "$reservation" | json '["redisCount"]')
+redis_pending=$(echo "$reservation" | json '["redisPending"]')
 redis_slots=$(echo "$reservation" | json '["redisSlots"]')
 counts=$(curl -fsS "$CONSUMER_API/api/issued-coupons/$COUPON_ID/count")
 db=$(echo "$counts" | json '["dbCount"]')
 taken=$(echo "$counts" | json '["campaignIssued"]')
-echo ">> redisCount=$redis_count redisSlots=$redis_slots dbCount=$db campaignIssued=$taken"
+echo ">> redisCount=$redis_count redisSlots=$redis_slots redisPending=$redis_pending dbCount=$db campaignIssued=$taken"
 
 member_ok=$(issued_exactly 1 "$REPEAT_USERS" "$PER_MEMBER_LIMIT")
 retry_ok=$(issued_exactly "$retry_first" "$retry_last" 1)
@@ -140,6 +142,7 @@ check "NoOverIssuance      (dbCount $db <= Limit $limit)"              "[[ $db -
 check "QuantityMatchesCoupons (차감 수량 $taken = 쿠폰 수 $db)"          "[[ $taken -eq $db ]]"
 check "RedisNoOverReserve  (redisCount $redis_count <= Limit $limit)"  "[[ $redis_count -le $limit ]]"
 check "RedisConsistent     (redisCount = redisSlots)"                  "[[ $redis_count -eq $redis_slots ]]"
+check "미확인 선점이 남지 않음 (redisPending $redis_pending = 0)"           "[[ $redis_pending -eq 0 ]]"
 if (( REDIS_LOSS_USERS == 0 )); then
   # Redis 유실 뒤에는 명세에서도 요구하지 않는다 (redisDataLosses = 0 => ...)
   check "IssuedOnlyIfReserved(dbCount <= redisCount)"                  "[[ $db -le $redis_count ]]"

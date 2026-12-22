@@ -1,18 +1,21 @@
 package com.coupon.couponapi.reservation;
 
+import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.tla.TlaAction;
 import com.coupon.common.tla.TlaConstant;
 import com.coupon.common.tla.TlaVariable;
 import com.coupon.couponapi.campaign.Campaign;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Repository;
 
 /**
- * 명세의 Redis 상태 redisCount, redisSlots 와 그 위의 원자 연산.
- * 키에 {couponId} 해시 태그를 넣어 Redis Cluster 에서도 두 키가 같은 슬롯에 놓이게 한다
+ * 명세의 Redis 상태 redisCount, redisSlots, redisPending 과 그 위의 원자 연산.
+ * 키에 {couponId} 해시 태그를 넣어 Redis Cluster 에서도 세 키가 같은 슬롯에 놓이게 한다
  * (Lua 스크립트는 한 슬롯의 키만 다룰 수 있다).
  */
 @Repository
@@ -24,6 +27,11 @@ public class CouponReservationRepository {
             RedisScript.of(new ClassPathResource("scripts/reserve_atomic.lua"), List.class);
     private static final RedisScript<Long> PUBLISH_FAIL_COMPENSATE =
             RedisScript.of(new ClassPathResource("scripts/publish_fail_compensate.lua"), Long.class);
+    private static final RedisScript<Long> SETTLE_PENDING =
+            RedisScript.of(new ClassPathResource("scripts/settle_pending.lua"), Long.class);
+    @SuppressWarnings("rawtypes")
+    private static final RedisScript<List> CLAIM_PENDING =
+            RedisScript.of(new ClassPathResource("scripts/claim_pending.lua"), List.class);
 
     private final StringRedisTemplate redis;
 
@@ -43,12 +51,19 @@ public class CouponReservationRepository {
         return "coupon:{" + couponId + "}:slots";
     }
 
-    /** 명세 ReserveAtomic(s). 같은 요청 ID 확인, 회원별 한도 확인, 총 한도 확인, 증가를 Lua 스크립트 하나로 원자 실행한다. */
+    /** 명세의 redisPending 키. 브로커 ack 를 아직 확인하지 못한 선점의 목록이다. */
+    @TlaVariable("redisPending")
+    public static String redisPendingKey(long couponId) {
+        return "coupon:{" + couponId + "}:pending";
+    }
+
+    /** 명세 ReserveAtomic(s). 같은 요청 ID 확인, 회원별 한도 확인, 총 한도 확인, 증가, 미확인 목록 추가를 Lua 스크립트 하나로 원자 실행한다. */
     @TlaAction("ReserveAtomic")
     @TlaConstant(value = "ReplayByRequestId", modelValue = "TRUE")
     public Reservation reserveAtomic(Campaign campaign, String userId, String requestId) {
         List<?> reply = redis.execute(RESERVE_ATOMIC,
-                List.of(redisSlotsKey(campaign.couponId()), redisCountKey(campaign.couponId())),
+                List.of(redisSlotsKey(campaign.couponId()), redisCountKey(campaign.couponId()),
+                        redisPendingKey(campaign.couponId())),
                 userId, Long.toString(campaign.totalLimit()), Integer.toString(campaign.perMemberLimit()),
                 requestId);
         return Reservation.fromScript(reply);
@@ -57,15 +72,55 @@ public class CouponReservationRepository {
     /**
      * 명세 PublishFailCompensate(s) 의 Redis 부분. 재사용된 적이 없는 자리만 되돌린다.
      *
-     * @return 되돌렸으면 true. false 면 다른 서버가 재사용한 자리이거나 Redis 가 잃은 자리다
+     * @return 되돌렸으면 true. false 면 다른 서버나 복구 작업이 재사용한 자리이거나 Redis 가 잃은 자리다
      */
     @TlaAction("PublishFailCompensate")
     @TlaConstant(value = "CompensateReplayed", modelValue = "FALSE")
     public boolean publishFailCompensate(long couponId, String userId, int slot, String requestId) {
         Long removed = redis.execute(PUBLISH_FAIL_COMPENSATE,
-                List.of(redisSlotsKey(couponId), redisCountKey(couponId)),
+                List.of(redisSlotsKey(couponId), redisCountKey(couponId), redisPendingKey(couponId)),
                 slotField(userId, slot), requestId);
         return removed != null && removed == 1L;
+    }
+
+    /**
+     * 명세 SettleReservation(s), SettlePending(c). 브로커 ack 를 받은 선점을 미확인 목록에서 뺀다.
+     * 반드시 ack 를 받은 뒤에 부른다(SettleAfterAck = TRUE). 먼저 빼면 발행 전에 죽었을 때 선점의 행방을 잃는다.
+     */
+    @TlaAction("SettlePending")
+    @TlaConstant(value = "SettleAfterAck", modelValue = "TRUE")
+    public void settlePending(CouponIssuedEvent event) {
+        redis.execute(SETTLE_PENDING,
+                List.of(redisSlotsKey(event.couponId()), redisPendingKey(event.couponId())),
+                slotField(event.userId(), event.slot()), event.requestId());
+    }
+
+    /**
+     * 명세 ClaimPending(c). 선점한 지 minAge 가 지난 미확인 선점을 하나 골라 replayed 로 표시한다.
+     * 시각은 Redis 시계로 재므로 서버끼리 시계가 달라도 된다.
+     *
+     * @return 다시 발행할 메시지. 고를 것이 없으면 비어 있다
+     */
+    @TlaAction("ClaimPending")
+    @TlaConstant(value = "MarkOnClaim", modelValue = "TRUE")
+    public Optional<CouponIssuedEvent> claimPending(long couponId, Duration minAge) {
+        List<?> reply = redis.execute(CLAIM_PENDING,
+                List.of(redisSlotsKey(couponId), redisPendingKey(couponId)),
+                Long.toString(minAge.toMillis()));
+        if (reply == null || reply.isEmpty()) {
+            return Optional.empty();
+        }
+        String field = (String) reply.get(0);
+        int separator = field.indexOf(':');
+        return Optional.of(new CouponIssuedEvent(couponId, field.substring(separator + 1),
+                Integer.parseInt(field.substring(0, separator)), (String) reply.get(1)));
+    }
+
+    /** Cardinality(redisPending). */
+    @TlaVariable("redisPending")
+    public long redisPendingSize(long couponId) {
+        Long size = redis.opsForZSet().size(redisPendingKey(couponId));
+        return size == null ? 0L : size;
     }
 
     /** 명세의 redisCount 값. */

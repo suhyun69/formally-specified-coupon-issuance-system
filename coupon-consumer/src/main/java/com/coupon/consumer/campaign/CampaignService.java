@@ -3,6 +3,7 @@ package com.coupon.consumer.campaign;
 import com.coupon.consumer.domain.Campaign;
 import com.coupon.consumer.domain.CampaignRepository;
 import java.time.Instant;
+import java.util.List;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,6 +30,11 @@ public class CampaignService {
     @Transactional(readOnly = true)
     public Campaign get(long couponId) {
         return repository.findById(couponId).orElseThrow(() -> new CampaignNotFoundException(couponId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<Long> startedCouponIds() {
+        return repository.findStartedCouponIds();
     }
 
     @Transactional

@@ -12,7 +12,9 @@ public enum Phase {
     IDLE("idle"),
     CHECK_MEMBER("checkMember"),
     RESERVE("reserve"),
-    PUBLISH("publish");
+    PUBLISH("publish"),
+    /** 브로커 ack 를 받았고, 미확인 목록에서 뺄 차례 (R04.5) */
+    SETTLE("settle");
 
     private final String tlaValue;
 

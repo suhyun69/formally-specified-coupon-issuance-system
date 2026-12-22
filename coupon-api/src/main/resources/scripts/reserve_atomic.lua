@@ -1,13 +1,16 @@
--- TLA+: ReserveAtomic(s)  (spec/R01_CouponIssuance.tla, R02_PerMemberLimit.tla, R03_Idempotency.tla)
+-- TLA+: ReserveAtomic(s)  (spec/R01_CouponIssuance.tla, R02_PerMemberLimit.tla, R03_Idempotency.tla,
+--       R04_5_ReservationRecovery.tla)
 -- Redis 는 스크립트를 원자적으로 실행하므로 아래 단계가 다른 요청과 섞이지 않는다.
 --   if 이 요청이 선점한 자리가 있음     -> replayed 로 표시하고 그 자리를 재사용 (REPLAYED)
 --   elseif FreeSlots(u) = {}         -> MEMBER_LIMIT
 --   elseif GET(redisCount) >= Limit  -> SOLD_OUT
 --   else 가장 작은 빈 자리를 선점하고 INCR(redisCount) -> OK
+--        같은 스텝에서 미확인 목록에도 넣는다. 브로커 ack 를 받으면 settle_pending.lua 가 뺀다
 --
 -- KEYS[1] = redisSlots (coupon:{id}:slots), Hash
 --           필드 "slot:userId", 값 "0:requestId" 또는 재사용된 뒤 "1:requestId"
 -- KEYS[2] = redisCount (coupon:{id}:count)
+-- KEYS[3] = redisPending (coupon:{id}:pending), Sorted Set. 원소 "slot:userId", 점수는 선점 시각(ms)
 -- ARGV[1] = u (userId)
 -- ARGV[2] = Limit
 -- ARGV[3] = PerMemberLimit
@@ -35,4 +38,6 @@ if redisCount >= tonumber(ARGV[2]) then
 end
 redis.call('HSET', KEYS[1], free .. ':' .. ARGV[1], '0:' .. ARGV[4])
 redis.call('INCR', KEYS[2])
+local time = redis.call('TIME')
+redis.call('ZADD', KEYS[3], time[1] * 1000 + math.floor(time[2] / 1000), free .. ':' .. ARGV[1])
 return {0, free}

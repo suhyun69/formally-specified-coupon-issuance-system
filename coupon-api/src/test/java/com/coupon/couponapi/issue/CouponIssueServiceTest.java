@@ -54,7 +54,8 @@ class CouponIssueServiceTest {
                 new CouponProperties.CampaignApi("http://localhost", Duration.ofSeconds(1)),
                 new CouponProperties.MemberApi("http://localhost", Duration.ofSeconds(1)),
                 new CouponProperties.Publish(MAX_PUBLISH_ATTEMPTS, Duration.ofSeconds(1)),
-                new CouponProperties.Topic(1, (short) 1));
+                new CouponProperties.Topic(1, (short) 1),
+                new CouponProperties.Recovery(Duration.ofSeconds(1), Duration.ofSeconds(1)));
         service = new CouponIssueService(campaignClient, memberClient, reservations, publisher, properties);
         when(campaignClient.getStarted(COUPON)).thenReturn(CAMPAIGN);
         when(memberClient.checkMember(anyString())).thenReturn(true);
@@ -98,7 +99,10 @@ class CouponIssueServiceTest {
         when(publisher.publish(any())).thenReturn(PublishOutcome.ACKED);
 
         assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
-        verify(publisher).publish(new CouponIssuedEvent(COUPON, U, SLOT, REQUEST));
+        CouponIssuedEvent event = new CouponIssuedEvent(COUPON, U, SLOT, REQUEST);
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(publisher, reservations);
+        order.verify(publisher).publish(event);
+        order.verify(reservations).settlePending(event); // ack 를 받은 뒤에만 미확인 목록에서 뺀다
         verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt(), anyString());
     }
 
@@ -144,6 +148,23 @@ class CouponIssueServiceTest {
         assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
         verify(publisher, times(2)).publish(any());
         verify(reservations, never()).publishFailCompensate(anyLong(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void 발행된_뒤_미확인_목록_정리가_실패해도_결과는_ISSUED_다() {
+        when(publisher.publish(any())).thenReturn(PublishOutcome.ACKED);
+        org.mockito.Mockito.doThrow(new IllegalStateException("redis down")).when(reservations).settlePending(any());
+
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ISSUED);
+    }
+
+    @Test
+    @TlaInvariant("NoStrandedReservation")
+    void 포기한_선점은_미확인_목록에_남긴다() {
+        when(publisher.publish(any())).thenReturn(PublishOutcome.AMBIGUOUS_FAILURE);
+
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.PUBLISH_PENDING);
+        verify(reservations, never()).settlePending(any());
     }
 
     @Test

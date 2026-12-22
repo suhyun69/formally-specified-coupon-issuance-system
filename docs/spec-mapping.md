@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 네 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 다섯 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -60,7 +60,7 @@
 
 | 명세 변수 | 모듈 | 코드 |
 |---|---|---|
-| `pc` | coupon-api | `IssueProcess.pc` (`Phase`: `idle`, `checkMember`, `reserve`, `publish`) |
+| `pc` | coupon-api | `IssueProcess.pc` (`Phase`: `idle`, `checkMember`, `reserve`, `publish`, R04.5의 `settle`) |
 | `req` | coupon-api | `IssueProcess.req` (`NoUser`이면 `null`) |
 | `reqSlot` | coupon-api | `IssueProcess.reqSlot` (`NoSlot`이면 0) |
 | `publishAttempts` | coupon-api | `IssueProcess.publishAttempts` |
@@ -186,4 +186,32 @@ R01의 `ConsumeAndInsert` 한 스텝을 SQL 문장과 커밋으로 나눈 명세
 | `IssueAllOrNothing` | `IssueAtomicityTest`: 수량 차감 실패, 커밋 직전 실패 뒤 재전달 |
 | `EveryEventAccountedFor` | `CouponIssuedConsumerKafkaTest`: 계속 실패한 메시지는 DLT에 남음 |
 
-Redis의 선점 수량(`redisCount`)은 R04의 대상이 아닙니다. Redis와 DB는 한 트랜잭션으로 묶을 수 없어서, 선점만 남고 쿠폰이 없는 경우가 생길 수 있습니다.
+Redis의 선점 수량(`redisCount`)은 R04의 대상이 아닙니다. Redis와 DB는 한 트랜잭션으로 묶을 수 없어서, 선점만 남고 쿠폰이 없는 경우가 생길 수 있습니다. 이 경우는 R04.5가 다룹니다.
+
+## R04.5 선점 복구
+
+명세: [`spec/R04_5_ReservationRecovery.tla`](../spec/R04_5_ReservationRecovery.tla), 기준 모델: [`spec/R04_5_ReservationRecovery.cfg`](../spec/R04_5_ReservationRecovery.cfg)
+
+R03의 요청 처리에 미확인 목록과 복구 작업을 더한 명세입니다. `topic`은 순서가 있는 로그 대신 발행된 이벤트의 집합으로 단순화했습니다.
+
+| R04.5 명세 | 코드 |
+|---|---|
+| `redisPending` | Redis Sorted Set `coupon:{id}:pending`, 원소는 `slot:userId`, 점수는 선점하거나 마지막으로 고른 시각. 요청 ID는 `redisSlots`에서 읽습니다 |
+| `ReserveAtomic(s)`, `PublishFailCompensate(s)` | `reserve_atomic.lua`가 목록에 넣고, `publish_fail_compensate.lua`가 선점과 함께 뺍니다 |
+| `SettleReservation(s)` | `CouponIssueService#settleReservation` + `scripts/settle_pending.lua` |
+| `ClaimPending(c)` | `CouponReservationRepository#claimPending` + `scripts/claim_pending.lua` |
+| `RepublishPending(c)`, `recMsg` | `PendingReservationReconciler#republishPending` |
+| `SettlePending(c)` | `CouponReservationRepository#settlePending` + `scripts/settle_pending.lua` |
+| `RecoverFail(c)` | 모델 전용. 발행 실패나 복구 작업의 종료. 다음 번에 다시 고릅니다 |
+| `Reconcilers`, `RecoverPending = TRUE` | coupon-api 인스턴스마다 도는 `PendingReservationReconciler#recover` (`coupon.recovery.interval`) |
+| `MarkOnClaim = TRUE` | `claim_pending.lua`가 자리를 `1:요청ID`로 바꿈 |
+| `SettleAfterAck = TRUE` | `PublishOutcome.ACKED` 뒤에만 `settlePending` 호출 |
+| `recPc`, `NoMessage` | 모델 전용 |
+
+명세의 `ClaimPending`은 언제든 고를 수 있지만, 구현은 `coupon.recovery.min-age`가 지난 것만 고릅니다. 명세가 더 넓은 경우를 검증했으므로 이 값이 짧아도 안전하고, 중복 발행만 늘어납니다.
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `NoStrandedReservation`, `PendingOnlyReserved` | `ReserveAtomicRedisTest`, `CouponIssueServiceTest`, `PendingReservationReconcilerTest` |
+| `TopicOnlyReserved` | `ReserveAtomicRedisTest`: 복구 작업이 고른 자리는 보상하지 않음 |
+| `ReservationsSettle` | `PendingReservationReconcilerTest`, `scripts/verify-reservation-recovery.sh` |

@@ -46,12 +46,13 @@ public class CouponIssueController {
                 .body(new IssueResponse(couponId, request.userId(), request.requestId(), result));
     }
 
-    /** 명세 변수 redisCount, redisSlots 관찰용. 불변식 RedisNoOverReserve, RedisConsistent 확인에 쓴다. */
+    /** 명세 변수 redisCount, redisSlots, redisPending 관찰용. redisPending 이 계속 0 이 아니면 복구가 밀려 있다는 뜻이다. */
     @GetMapping("/reservation")
     public ReservationResponse reservation(@PathVariable long couponId) {
         Campaign campaign = campaignClient.getStarted(couponId);
         return new ReservationResponse(couponId, campaign.totalLimit(), campaign.perMemberLimit(),
-                reservations.redisCount(couponId), reservations.redisSlotsSize(couponId));
+                reservations.redisCount(couponId), reservations.redisSlotsSize(couponId),
+                reservations.redisPendingSize(couponId));
     }
 
     public record IssueRequest(@TlaConstant("Users") @NotBlank @Size(max = 64) String userId,
@@ -62,6 +63,6 @@ public class CouponIssueController {
     }
 
     public record ReservationResponse(long couponId, long limit, int perMemberLimit,
-                                      long redisCount, long redisSlots) {
+                                      long redisCount, long redisSlots, long redisPending) {
     }
 }

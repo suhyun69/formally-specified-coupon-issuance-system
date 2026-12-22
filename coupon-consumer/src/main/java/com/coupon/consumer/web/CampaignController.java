@@ -11,6 +11,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.net.URI;
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -48,6 +49,12 @@ public class CampaignController {
     @GetMapping("/{couponId}")
     public CampaignResponse get(@PathVariable long couponId) {
         return CampaignResponse.of(service.get(couponId));
+    }
+
+    /** coupon-api 의 선점 복구 작업이 확인할 캠페인 목록. */
+    @GetMapping("/started")
+    public List<Long> started() {
+        return service.startedCouponIds();
     }
 
     /** 시작 전에만 바꿀 수 있다. 시작했으면 409. */

@@ -2,8 +2,10 @@ package com.coupon.couponapi.reservation;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.tla.TlaInvariant;
 import com.coupon.couponapi.campaign.Campaign;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -84,6 +86,8 @@ class ReserveAtomicRedisTest {
         assertThat(reservations.redisCount(coupon)).isEqualTo(LIMIT);
         // RedisConsistent: redisCount = InitialIssued(0) + Cardinality(redisSlots)
         assertThat(reservations.redisSlotsSize(coupon)).isEqualTo(reservations.redisCount(coupon));
+        // 아직 아무것도 발행하지 않았으므로 모두 미확인 목록에 있다
+        assertThat(reservations.redisPendingSize(coupon)).isEqualTo(LIMIT);
     }
 
     @Test
@@ -235,6 +239,59 @@ class ReserveAtomicRedisTest {
 
         assertThat(reservations.isReserved(11L, "user-1", 1)).isTrue();
         assertThat(reservations.redisCount(11L)).isEqualTo(1L);
+    }
+
+    @Test
+    @TlaInvariant({"NoStrandedReservation", "PendingOnlyReserved"})
+    void 선점은_발행이_확인되거나_보상될_때까지_미확인_목록에_남는다() {
+        Campaign campaign = new Campaign(12L, LIMIT, 2);
+        reservations.reserveAtomic(campaign, "a:b", "r1"); // userId 에 구분자가 있어도 된다
+        reservations.reserveAtomic(campaign, "user-2", "r1");
+        assertThat(reservations.redisPendingSize(12L)).isEqualTo(2L);
+
+        reservations.settlePending(new CouponIssuedEvent(12L, "a:b", 1, "다른 요청"));
+        assertThat(reservations.redisPendingSize(12L)).isEqualTo(2L);
+        reservations.settlePending(new CouponIssuedEvent(12L, "a:b", 1, "r1"));
+        assertThat(reservations.redisPendingSize(12L)).isEqualTo(1L);
+        assertThat(reservations.isReserved(12L, "a:b", 1)).isTrue();
+
+        assertThat(reservations.publishFailCompensate(12L, "user-2", 1, "r1")).isTrue();
+        assertThat(reservations.redisPendingSize(12L)).isZero();
+    }
+
+    @Test
+    @TlaInvariant({"NoStrandedReservation", "TopicOnlyReserved"})
+    void 복구할_선점을_고르면_보상할_수_없게_되고_목록에는_남는다() {
+        Campaign campaign = new Campaign(13L, LIMIT, 2);
+        reservations.reserveAtomic(campaign, "a:b", "r1");
+        assertThat(reservations.claimPending(13L, Duration.ofMinutes(1))).isEmpty(); // 아직 처리 중일 수 있다
+
+        assertThat(reservations.claimPending(13L, Duration.ZERO)).contains(new CouponIssuedEvent(13L, "a:b", 1, "r1"));
+
+        assertThat(reservations.publishFailCompensate(13L, "a:b", 1, "r1")).isFalse();
+        assertThat(reservations.redisPendingSize(13L)).isEqualTo(1L);
+        assertThat(reservations.claimPending(13L, Duration.ofMinutes(1))).isEmpty();
+    }
+
+    @Test
+    void 고르면_시각이_바뀌어_minAge_동안_다시_나오지_않는다() {
+        Campaign campaign = new Campaign(14L, LIMIT, 1);
+        reservations.reserveAtomic(campaign, "user-1", "r1");
+        reservations.reserveAtomic(campaign, "user-2", "r1");
+        redis.opsForZSet().add(CouponReservationRepository.redisPendingKey(14L), "1:user-1", 1000);
+        redis.opsForZSet().add(CouponReservationRepository.redisPendingKey(14L), "1:user-2", 2000);
+
+        assertThat(reservations.claimPending(14L, Duration.ofMinutes(1)).orElseThrow().userId()).isEqualTo("user-1");
+        assertThat(reservations.claimPending(14L, Duration.ofMinutes(1)).orElseThrow().userId()).isEqualTo("user-2");
+        assertThat(reservations.claimPending(14L, Duration.ofMinutes(1))).isEmpty();
+    }
+
+    @Test
+    void 자리를_잃은_기록은_발행하지_않고_목록에서_뺀다() {
+        redis.opsForZSet().add(CouponReservationRepository.redisPendingKey(15L), "1:user-1", 1000);
+
+        assertThat(reservations.claimPending(15L, Duration.ZERO)).isEmpty();
+        assertThat(reservations.redisPendingSize(15L)).isZero();
     }
 
     private static String newRequest() {

@@ -3,6 +3,7 @@ package com.coupon.consumer.domain;
 import com.coupon.common.tla.TlaAction;
 import com.coupon.common.tla.TlaConstant;
 import java.time.Instant;
+import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -35,6 +36,9 @@ public interface CampaignRepository extends JpaRepository<Campaign, Long> {
             + "where c.couponId = :couponId and c.startedAt is null")
     int changeLimitsIfNotStarted(@Param("couponId") long couponId, @Param("totalLimit") long totalLimit,
                                  @Param("perMemberLimit") int perMemberLimit);
+
+    @Query("select c.couponId from Campaign c where c.startedAt is not null order by c.couponId")
+    List<Long> findStartedCouponIds();
 
     /** @return 0 이면 캠페인이 없거나 이미 시작함 */
     @Modifying(flushAutomatically = true, clearAutomatically = true)

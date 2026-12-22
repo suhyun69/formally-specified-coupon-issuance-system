@@ -4,7 +4,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * R01 ~ R04 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
+ * R01 ~ R04.5 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
  * <ul>
  *   <li>각 모듈의 적합성 테스트는 자기 몫의 이름이 실제 코드에 어노테이션으로 붙어 있는지 확인한다.</li>
  *   <li>coupon-common 의 커버리지 테스트는 이 표가 명세의 모든 이름을 빠짐없이 덮는지 확인한다.</li>
@@ -25,7 +25,11 @@ public final class TlaMapping {
             "Publish",
             "PublishFailCompensate",
             "PublishAmbiguousFailure",
-            "PublishGiveUp");
+            "PublishGiveUp",
+            "SettleReservation",
+            "ClaimPending",
+            "RepublishPending",
+            "SettlePending");
 
     public static final Set<String> COUPON_CONSUMER_ACTIONS = Set.of(
             "ConsumeAndInsert",
@@ -45,6 +49,7 @@ public final class TlaMapping {
             "ServerCrash", "장애: coupon-api 프로세스 종료. 코드가 아니라 환경이 일으킨다",
             "ConsumerCrash", "장애: 오프셋 커밋 전 컨슈머 종료. Kafka 가 재전달한다",
             "IssueFail", "장애: 발급 트랜잭션 도중의 SQL 오류나 컨슈머 종료. DB 가 롤백하고 Kafka 가 재전달한다",
+            "RecoverFail", "장애: 복구 작업의 발행 실패나 종료. 미확인 목록에 남아 다음 번에 다시 고른다",
             "RedisDataLoss", "장애: Redis 재시작·장애 조치·키 삭제로 선점 데이터 유실");
 
     // ---------------------------------------------------------------- 변수
@@ -53,7 +58,8 @@ public final class TlaMapping {
             "topic");
 
     public static final Set<String> COUPON_API_VARIABLES = Set.of(
-            "pc", "req", "reqId", "reqSlot", "replaying", "publishAttempts", "redisCount", "redisSlots");
+            "pc", "req", "reqId", "reqSlot", "replaying", "publishAttempts", "redisCount", "redisSlots",
+            "redisPending", "recMsg");
 
     public static final Set<String> COUPON_CONSUMER_VARIABLES = Set.of(
             "offset", "redeliveries", "dbCount", "dbSlots", "dbMemberCount", "deadLetters");
@@ -66,6 +72,7 @@ public final class TlaMapping {
             "txCoupon", "커밋하지 않은 INSERT. DB 세션 내부 상태",
             "txQuantity", "커밋하지 않은 UPDATE 와 행 잠금. DB 세션 내부 상태",
             "pending", "오프셋이 커밋되지 않은 메시지. Kafka 가 관리한다",
+            "recPc", "복구 작업의 진행 단계. PendingReservationReconciler 의 실행 위치라 코드 변수가 없다",
             "requests", "도착한 요청 수. 모델 크기를 제한하기 위한 변수",
             "redisDataLosses", "장애 주입 횟수를 세는 모델 변수");
 
@@ -76,7 +83,8 @@ public final class TlaMapping {
 
     public static final Set<String> COUPON_API_CONSTANTS = Set.of(
             "Limit", "PerMemberLimit", "Users", "RequestIds", "Servers", "MaxPublishAttempts", "AtomicReserve",
-            "CompensateOnAmbiguousFailure", "ReplayByRequestId", "CompensateReplayed");
+            "CompensateOnAmbiguousFailure", "ReplayByRequestId", "CompensateReplayed",
+            "Reconcilers", "RecoverPending", "MarkOnClaim", "SettleAfterAck");
 
     public static final Set<String> COUPON_CONSUMER_CONSTANTS = Set.of(
             "Limit", "PerMemberLimit", "MaxRedelivery", "IdempotentConsumer", "DbLimitGuard", "DbMemberGuard",
@@ -87,6 +95,7 @@ public final class TlaMapping {
             "NoUser", "'처리 중인 사용자 없음'. Java 에서는 null",
             "NoRequest", "'처리 중인 요청 없음'. Java 에서는 null",
             "NoEvent", "'처리 중인 이벤트 없음'",
+            "NoMessage", "'복구 중인 선점 없음'. Java 에서는 Optional.empty()",
             "MaxRequests", "모델 크기 제한. 운영에서는 클라이언트가 몇 번이든 재시도할 수 있다",
             "MaxRedisDataLoss", "장애 주입 범위. 운영에서는 Redis 유실이 몇 번이든 일어날 수 있다고 본다");
 
@@ -97,7 +106,8 @@ public final class TlaMapping {
 
     public static final Set<String> COUPON_API_INVARIANTS = Set.of(
             "RedisNoOverReserve", "RedisConsistent", "IssuedOnlyIfReserved", "TopicOnlyReserved",
-            "OnlyMembersIssued", "SlotExclusive", "OneReservationPerRequest");
+            "OnlyMembersIssued", "SlotExclusive", "OneReservationPerRequest",
+            "NoStrandedReservation", "PendingOnlyReserved", "ReservationsSettle");
 
     public static final Set<String> COUPON_CONSUMER_INVARIANTS = Set.of(
             "NoOverIssuance", "NoDuplicateIssuance", "IssuedMonotonic", "MemberLimit", "NoDuplicateSlot",
