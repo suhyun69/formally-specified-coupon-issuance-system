@@ -42,6 +42,9 @@ class CouponIssueControllerTest {
         expect(IssueResult.ISSUED, 202);
         expect(IssueResult.PUBLISH_PENDING, 202);
         expect(IssueResult.NOT_MEMBER, 403);
+        expect(IssueResult.NOT_ELIGIBLE, 403);
+        expect(IssueResult.NOT_OPEN, 409);
+        expect(IssueResult.CLOSED, 409);
         expect(IssueResult.MEMBER_LIMIT, 409);
         expect(IssueResult.SOLD_OUT, 409);
         expect(IssueResult.FAILED, 503);

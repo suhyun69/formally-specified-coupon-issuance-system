@@ -1,9 +1,13 @@
 -- TLA+: ReserveAtomic(s)  (spec/R01_CouponIssuance.tla, R02_PerMemberLimit.tla, R03_Idempotency.tla,
---       R04_5_ReservationRecovery.tla, R05_Eligibility.tla)
+--       R04_5_ReservationRecovery.tla, R05_Eligibility.tla,
+--       R06_IssuePeriod.tla)
 -- Redis 는 스크립트를 원자적으로 실행하므로 아래 단계가 다른 요청과 섞이지 않는다.
 --   if 이 요청이 선점한 자리가 있음     -> replayed 로 표시하고 그 자리를 재사용 (REPLAYED)
---   elseif ~eligible                 -> NOT_ELIGIBLE. 위 확인보다 먼저 거절하면 쿠폰이 발급될 요청에
---                                       "대상이 아님"이라고 답하게 된다 (R05_Eligibility_RejectReplay.cfg)
+--   elseif now < OpensAt             -> NOT_OPEN
+--   elseif now >= ClosesAt           -> CLOSED
+--   elseif ~eligible                 -> NOT_ELIGIBLE
+--        위 세 거절은 반드시 선점 기록을 확인한 뒤에 한다. 먼저 거절하면 쿠폰이 발급될 요청에
+--        "받을 수 없음"이라고 답하게 된다 (R05_Eligibility_RejectReplay.cfg, R06_IssuePeriod_RejectReplay.cfg)
 --   elseif FreeSlots(u) = {}         -> MEMBER_LIMIT
 --   elseif GET(redisCount) >= Limit  -> SOLD_OUT
 --   else 가장 작은 빈 자리를 선점하고 INCR(redisCount) -> OK
@@ -18,7 +22,11 @@
 -- ARGV[3] = PerMemberLimit
 -- ARGV[4] = requestId
 -- ARGV[5] = eligible (1 = 대상 등급, 0 = 대상 아님)
--- return {코드, slot}: 0 = OK, 1 = REPLAYED, 2 = MEMBER_LIMIT, 3 = SOLD_OUT, 4 = NOT_ELIGIBLE (2 이상이면 slot = 0)
+-- ARGV[6] = OpensAt (ms), ARGV[7] = ClosesAt (ms, 포함하지 않음). 빈 문자열이면 제한 없음
+--   now 는 이 스크립트가 읽는 Redis 시계다. 서버가 미리 확인하고 넘기면 그 사이 종료 시각이 지날 수 있다
+--   (R06_IssuePeriod_CheckBeforeReserve.cfg)
+-- return {코드, slot}: 0 = OK, 1 = REPLAYED, 2 = MEMBER_LIMIT, 3 = SOLD_OUT, 4 = NOT_ELIGIBLE,
+--   5 = NOT_OPEN, 6 = CLOSED (2 이상이면 slot = 0)
 local free = 0
 for i = 1, tonumber(ARGV[3]) do
   local field = i .. ':' .. ARGV[1]
@@ -32,6 +40,14 @@ for i = 1, tonumber(ARGV[3]) do
     return {1, i}
   end
 end
+local time = redis.call('TIME')
+local now = time[1] * 1000 + math.floor(time[2] / 1000)
+if ARGV[6] ~= '' and now < tonumber(ARGV[6]) then
+  return {5, 0}
+end
+if ARGV[7] ~= '' and now >= tonumber(ARGV[7]) then
+  return {6, 0}
+end
 if ARGV[5] ~= '1' then
   return {4, 0}
 end
@@ -44,6 +60,5 @@ if redisCount >= tonumber(ARGV[2]) then
 end
 redis.call('HSET', KEYS[1], free .. ':' .. ARGV[1], '0:' .. ARGV[4])
 redis.call('INCR', KEYS[2])
-local time = redis.call('TIME')
-redis.call('ZADD', KEYS[3], time[1] * 1000 + math.floor(time[2] / 1000), free .. ':' .. ARGV[1])
+redis.call('ZADD', KEYS[3], now, free .. ':' .. ARGV[1])
 return {0, free}

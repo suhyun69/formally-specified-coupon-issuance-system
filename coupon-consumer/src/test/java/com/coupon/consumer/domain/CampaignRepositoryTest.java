@@ -2,6 +2,7 @@ package com.coupon.consumer.domain;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
 import com.coupon.common.tla.TlaInvariant;
 import org.junit.jupiter.api.Test;
@@ -17,7 +18,7 @@ class CampaignRepositoryTest {
     @Test
     @TlaInvariant("NoOverIssuance")
     void 조건부_UPDATE_는_한도에서_멈춘다() {
-        repository.saveAndFlush(new Campaign(1L, "c", 3, 1, MemberGrade.ALL));
+        repository.saveAndFlush(new Campaign(1L, "c", 3, 1, MemberGrade.ALL, IssuePeriod.ALWAYS));
 
         assertThat(repository.incrementIfAvailable(1L)).isEqualTo(1);
         assertThat(repository.incrementIfAvailable(1L)).isEqualTo(1);

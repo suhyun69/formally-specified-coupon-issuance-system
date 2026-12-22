@@ -13,7 +13,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * R01 ~ R05 명세(.tla)와 기준 모델(.cfg)을 읽어 상수·변수·액션·불변식 이름을 뽑고 하나로 합친다.
+ * R01 ~ R06 명세(.tla)와 기준 모델(.cfg)을 읽어 상수·변수·액션·불변식 이름을 뽑고 하나로 합친다.
  * 명세끼리 이름이 같으면 뜻도 같다.
  * 코드 쪽 이름이 명세와 어긋나면 적합성 테스트가 실패하도록 하기 위한 최소한의 파서다.
  */
@@ -21,7 +21,7 @@ public final class TlaSpec {
 
     public static final List<String> MODULES = List.of(
             "R01_CouponIssuance", "R02_PerMemberLimit", "R03_Idempotency", "R04_Atomicity",
-            "R04_5_ReservationRecovery", "R05_Eligibility");
+            "R04_5_ReservationRecovery", "R05_Eligibility", "R06_IssuePeriod");
 
     private static final Pattern IDENT = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
     private static final Pattern DEFINITION = Pattern.compile("^([A-Za-z][A-Za-z0-9_]*)(\\([^)]*\\))?\\s*==");

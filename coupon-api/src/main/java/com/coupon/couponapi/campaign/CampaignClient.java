@@ -1,5 +1,6 @@
 package com.coupon.couponapi.campaign;
 
+import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
 import com.coupon.couponapi.config.CouponProperties;
 import java.net.http.HttpClient;
@@ -14,7 +15,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 /**
- * 캠페인 한도와 대상 등급을 원본(coupon-consumer 의 DB)에서 읽는다.
+ * 캠페인 한도, 대상 등급, 발급 기간을 원본(coupon-consumer 의 DB)에서 읽는다.
  * 시작한 캠페인만 캐시한다. 시작한 뒤에는 값이 바뀌지 않으므로 캐시가 낡을 수 없고,
  * 시작하기 전의 값은 바뀔 수 있으므로 캐시하지 않는다.
  */
@@ -53,7 +54,7 @@ public class CampaignClient {
             throw new CampaignNotStartedException(couponId);
         }
         Campaign campaign = new Campaign(couponId, response.totalLimit(), response.perMemberLimit(),
-                response.eligibleGrades());
+                response.eligibleGrades(), response.period());
         started.put(couponId, campaign);
         return campaign;
     }
@@ -78,8 +79,9 @@ public class CampaignClient {
                     .uri("/api/campaigns/{couponId}", couponId)
                     .retrieve()
                     .body(CampaignResponse.class);
-            // 대상 등급이 없는 응답(R05 이전의 coupon-consumer)을 "제한 없음"으로 보면 대상이 아닌 회원에게 발급할 수 있다.
-            if (response == null || response.eligibleGrades() == null || response.eligibleGrades().isEmpty()) {
+            // 대상 등급이나 기간이 없는 응답(옛 버전의 coupon-consumer)을 "제한 없음"으로 보면 받으면 안 되는 요청을 받을 수 있다.
+            if (response == null || response.eligibleGrades() == null || response.eligibleGrades().isEmpty()
+                    || response.period() == null) {
                 throw new CampaignApiUnavailableException(null);
             }
             return response;
@@ -91,7 +93,7 @@ public class CampaignClient {
     }
 
     public record CampaignResponse(long couponId, long totalLimit, int perMemberLimit,
-                                   Set<MemberGrade> eligibleGrades, boolean started) {
+                                   Set<MemberGrade> eligibleGrades, IssuePeriod period, boolean started) {
     }
 
     public static class CampaignNotFoundException extends RuntimeException {

@@ -9,11 +9,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
 import com.coupon.consumer.campaign.CampaignService;
 import com.coupon.consumer.campaign.CampaignService.CampaignConflictException;
 import com.coupon.consumer.campaign.CampaignService.CampaignNotFoundException;
 import com.coupon.consumer.domain.Campaign;
+import java.time.Instant;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,11 +35,11 @@ class CampaignControllerTest {
 
     @Test
     void 캠페인을_만든다() throws Exception {
-        when(service.create(1L, "봄 쿠폰", 100, 2, MemberGrade.ALL)).thenReturn(new Campaign(1L, "봄 쿠폰", 100, 2, MemberGrade.ALL));
+        when(service.create(1L, "봄 쿠폰", 100, 2, MemberGrade.ALL, IssuePeriod.ALWAYS)).thenReturn(new Campaign(1L, "봄 쿠폰", 100, 2, MemberGrade.ALL, IssuePeriod.ALWAYS));
         create("{\"couponId\":1,\"name\":\"봄 쿠폰\",\"totalLimit\":100,\"perMemberLimit\":2}", 201); // 대상 등급을 생략하면 모든 등급
 
-        when(service.create(2L, "VIP", 100, 2, Set.of(MemberGrade.VIP)))
-                .thenReturn(new Campaign(2L, "VIP", 100, 2, Set.of(MemberGrade.VIP)));
+        when(service.create(2L, "VIP", 100, 2, Set.of(MemberGrade.VIP), IssuePeriod.ALWAYS))
+                .thenReturn(new Campaign(2L, "VIP", 100, 2, Set.of(MemberGrade.VIP), IssuePeriod.ALWAYS));
         create("{\"couponId\":2,\"name\":\"VIP\",\"totalLimit\":100,\"perMemberLimit\":2,\"eligibleGrades\":[\"VIP\"]}", 201);
     }
 
@@ -60,8 +62,29 @@ class CampaignControllerTest {
     }
 
     @Test
+    void 발급_기간을_정하고_잘못된_기간은_400() throws Exception {
+        IssuePeriod period = new IssuePeriod(Instant.parse("2026-12-24T00:00:00Z"), null);
+        when(service.create(3L, "c", 10, 1, MemberGrade.ALL, period))
+                .thenReturn(new Campaign(3L, "c", 10, 1, MemberGrade.ALL, period));
+        mvc.perform(post("/api/campaigns").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"couponId\":3,\"name\":\"c\",\"totalLimit\":10,\"perMemberLimit\":1,"
+                                + "\"period\":{\"opensAt\":\"2026-12-24T09:00:00+09:00\"}}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.period.opensAt").value("2026-12-24T00:00:00Z"));
+
+        for (String bad : java.util.List.of(
+                "{\"opensAt\":\"2026-12-25T00:00:00Z\",\"closesAt\":\"2026-12-24T00:00:00Z\"}",
+                "{\"opensAt\":\"2026-12-24T00:00:00Z\",\"closesAt\":\"2026-12-24T00:00:00Z\"}",
+                "{\"closesAt\":\"2026-12-24T00:00:00\"}")) { // 시간대가 없는 시각
+            create("{\"couponId\":3,\"name\":\"c\",\"totalLimit\":10,\"perMemberLimit\":1,\"period\":" + bad + "}", 400);
+            mvc.perform(put("/api/campaigns/3/period").contentType(MediaType.APPLICATION_JSON).content(bad))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
     void 조회하면_coupon_api_가_쓰는_필드를_돌려준다() throws Exception {
-        when(service.get(1L)).thenReturn(new Campaign(1L, "c", 100, 2, MemberGrade.ALL));
+        when(service.get(1L)).thenReturn(new Campaign(1L, "c", 100, 2, MemberGrade.ALL, IssuePeriod.ALWAYS));
         mvc.perform(get("/api/campaigns/1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalLimit").value(100))

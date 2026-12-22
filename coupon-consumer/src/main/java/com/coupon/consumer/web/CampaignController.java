@@ -1,5 +1,6 @@
 package com.coupon.consumer.web;
 
+import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
 import com.coupon.consumer.campaign.CampaignService;
 import com.coupon.consumer.campaign.CampaignService.CampaignConflictException;
@@ -44,12 +45,13 @@ public class CampaignController {
     public ResponseEntity<CampaignResponse> create(@Valid @RequestBody CreateRequest request) {
         Campaign campaign = service.create(request.couponId(), request.name(),
                 request.totalLimit(), request.perMemberLimit(),
-                request.eligibleGrades() == null ? MemberGrade.ALL : request.eligibleGrades());
+                request.eligibleGrades() == null ? MemberGrade.ALL : request.eligibleGrades(),
+                request.period() == null ? IssuePeriod.ALWAYS : request.period());
         return ResponseEntity.created(URI.create("/api/campaigns/" + campaign.getId()))
                 .body(CampaignResponse.of(campaign));
     }
 
-    /** coupon-api 가 한도와 대상 등급을 읽는 엔드포인트. */
+    /** coupon-api 가 설정을 읽는 엔드포인트. */
     @GetMapping("/{couponId}")
     public CampaignResponse get(@PathVariable long couponId) {
         return CampaignResponse.of(service.get(couponId));
@@ -74,6 +76,13 @@ public class CampaignController {
         return CampaignResponse.of(service.changeEligibleGrades(couponId, request.eligibleGrades()));
     }
 
+    /** 시작 전에만 바꿀 수 있다. 시작했으면 409. 생략한 시각은 제한이 없어진다. */
+    @PutMapping("/{couponId}/period")
+    public CampaignResponse changePeriod(@PathVariable long couponId, @RequestBody IssuePeriod period) {
+        return CampaignResponse.of(service.changePeriod(couponId, period));
+    }
+
+    /** 설정을 고정하고 요청을 받기 시작한다. 쿠폰은 발급 기간 안에만 새로 발급된다. */
     @PostMapping("/{couponId}/start")
     public CampaignResponse start(@PathVariable long couponId) {
         return CampaignResponse.of(service.start(couponId));
@@ -89,13 +98,17 @@ public class CampaignController {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 
-    /** @param eligibleGrades 발급 대상 등급. 생략하면 모든 등급이 대상이다 */
+    /**
+     * @param eligibleGrades 발급 대상 등급. 생략하면 모든 등급이 대상이다
+     * @param period         발급 기간. 생략하면 제한이 없다
+     */
     public record CreateRequest(
             @NotNull Long couponId,
             @NotBlank @Size(max = 100) String name,
             @NotNull @Positive Long totalLimit,
             @NotNull @Positive @Max(MAX_PER_MEMBER_LIMIT) Integer perMemberLimit,
-            @Size(min = 1) Set<@NotNull MemberGrade> eligibleGrades) {
+            @Size(min = 1) Set<@NotNull MemberGrade> eligibleGrades,
+            IssuePeriod period) {
     }
 
     public record EligibleGradesRequest(@NotEmpty Set<@NotNull MemberGrade> eligibleGrades) {
@@ -107,10 +120,11 @@ public class CampaignController {
     }
 
     public record CampaignResponse(long couponId, String name, long totalLimit, int perMemberLimit,
-                                   Set<MemberGrade> eligibleGrades, boolean started) {
+                                   Set<MemberGrade> eligibleGrades, IssuePeriod period, boolean started) {
         static CampaignResponse of(Campaign campaign) {
             return new CampaignResponse(campaign.getId(), campaign.getName(), campaign.getTotalLimit(),
-                    campaign.getPerMemberLimit(), campaign.getEligibleGrades(), campaign.isStarted());
+                    campaign.getPerMemberLimit(), campaign.getEligibleGrades(), campaign.getPeriod(),
+                    campaign.isStarted());
         }
     }
 }

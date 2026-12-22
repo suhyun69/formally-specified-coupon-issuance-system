@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # R01_CouponIssuance.tla (총 발급 한도), R02_PerMemberLimit.tla (회원별 한도),
 # R03_Idempotency.tla (멱등성), R04_Atomicity.tla (원자성),
-# R04_5_ReservationRecovery.tla (선점 복구), R05_Eligibility.tla (발급 자격 검증) 를 TLC 로 모델 검사한다.
+# R04_5_ReservationRecovery.tla (선점 복구), R05_Eligibility.tla (발급 자격 검증),
+# R06_IssuePeriod.tla (기간 검증) 를 TLC 로 모델 검사한다.
 #
 #   ./tlc.sh            모든 모델 실행 후 기대 결과와 비교 (안전 설계 = 통과, 반례 설계 = 위반 발견)
 #   ./tlc.sh r01        R01 모델만 모두 실행
@@ -10,6 +11,7 @@
 #   ./tlc.sh r04        R04 모델만 모두 실행
 #   ./tlc.sh r04.5      R04.5 모델만 모두 실행
 #   ./tlc.sh r05        R05 모델만 모두 실행
+#   ./tlc.sh r06        R06 모델만 모두 실행
 #
 # R01 총 발급 한도
 #   ./tlc.sh safe       R01_CouponIssuance.cfg                       (1만 장 경계, 통과해야 함)
@@ -58,6 +60,14 @@
 #   ./tlc.sh r05-nocheck      R05_Eligibility_NoCheck.cfg       (반례가 나와야 함)
 #   ./tlc.sh r05-rejectreplay R05_Eligibility_RejectReplay.cfg  (반례가 나와야 함)
 #
+# R06 기간 검증
+#   ./tlc.sh r06-safe         R06_IssuePeriod.cfg                    (통과해야 함)
+#   ./tlc.sh r06-concurrent   R06_IssuePeriod_Concurrent.cfg         (통과해야 함)
+#   ./tlc.sh r06-loss         R06_IssuePeriod_RedisDataLoss.cfg      (통과해야 함)
+#   ./tlc.sh r06-nocheck      R06_IssuePeriod_NoCheck.cfg            (반례가 나와야 함)
+#   ./tlc.sh r06-checkbefore  R06_IssuePeriod_CheckBeforeReserve.cfg (반례가 나와야 함)
+#   ./tlc.sh r06-rejectreplay R06_IssuePeriod_RejectReplay.cfg       (반례가 나와야 함)
+#
 # 필요: Java 11+. tla2tools.jar 가 없으면 tlaplus 공식 GitHub 릴리스에서 받아 .tools/ 에 둔다.
 # TLA2TOOLS 환경 변수로 다른 jar 경로를 지정할 수 있다.
 set -euo pipefail
@@ -70,6 +80,7 @@ R03=R03_Idempotency
 R04=R04_Atomicity
 R04_5=R04_5_ReservationRecovery
 R05=R05_Eligibility
+R06=R06_IssuePeriod
 JAR="${TLA2TOOLS:-.tools/tla2tools.jar}"
 JAR_URL="https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar"
 WORKERS="${TLC_WORKERS:-auto}"
@@ -90,6 +101,7 @@ run() {
     "$R04"*) spec=$R04 ;;
     "$R04_5"*) spec=$R04_5 ;;
     "$R05"*) spec=$R05 ;;
+    "$R06"*) spec=$R06 ;;
   esac
   log=".tools/$(basename "$cfg" .cfg).log"
   mkdir -p .tools
@@ -183,6 +195,17 @@ run_r05() {
   return $failed
 }
 
+run_r06() {
+  local failed=0
+  run "${R06}.cfg"                              pass      || failed=1
+  run "${R06}_Concurrent.cfg"                   pass      || failed=1
+  run "${R06}_RedisDataLoss.cfg"                pass      || failed=1
+  run "${R06}_NoCheck.cfg"                      violation || failed=1
+  run "${R06}_CheckBeforeReserve.cfg"           violation || failed=1
+  run "${R06}_RejectReplay.cfg"                 violation || failed=1
+  return $failed
+}
+
 # summary <failed>: 결과를 출력하고 종료한다.
 summary() {
   echo
@@ -227,12 +250,19 @@ case "${1:-all}" in
   r05-loss)           run "${R05}_RedisDataLoss.cfg" pass ;;
   r05-nocheck)        run "${R05}_NoCheck.cfg" violation ;;
   r05-rejectreplay)   run "${R05}_RejectReplay.cfg" violation ;;
+  r06-safe)           run "${R06}.cfg" pass ;;
+  r06-concurrent)     run "${R06}_Concurrent.cfg" pass ;;
+  r06-loss)           run "${R06}_RedisDataLoss.cfg" pass ;;
+  r06-nocheck)        run "${R06}_NoCheck.cfg" violation ;;
+  r06-checkbefore)    run "${R06}_CheckBeforeReserve.cfg" violation ;;
+  r06-rejectreplay)   run "${R06}_RejectReplay.cfg" violation ;;
   r01) run_r01 || failed=1; summary $failed ;;
   r02) run_r02 || failed=1; summary $failed ;;
   r03) run_r03 || failed=1; summary $failed ;;
   r04) run_r04 || failed=1; summary $failed ;;
   r04.5) run_r04_5 || failed=1; summary $failed ;;
   r05) run_r05 || failed=1; summary $failed ;;
-  all) run_r01 || failed=1; run_r02 || failed=1; run_r03 || failed=1; run_r04 || failed=1; run_r04_5 || failed=1; run_r05 || failed=1; summary $failed ;;
-  *) echo "usage: $0 [all|r01|r02|r03|r04|r04.5|r05|safe|fromzero|naive|nonidem|ambiguous|loss|lossnoguard|multi|multiloss|r02-safe|r02-multi|r02-loss|r02-naive|r02-nonidem|r02-lossnoguard|r03-safe|r03-concurrent|r03-loss|r03-noid|r03-compensate|r03-lossnoguard|r04-safe|r04-separate|r04-commitonreject|r04.5-safe|r04.5-concurrent|r04.5-loss|r04.5-norecovery|r04.5-nomark|r04.5-settlebefore|r05-safe|r05-concurrent|r05-loss|r05-nocheck|r05-rejectreplay]"; exit 2 ;;
+  r06) run_r06 || failed=1; summary $failed ;;
+  all) run_r01 || failed=1; run_r02 || failed=1; run_r03 || failed=1; run_r04 || failed=1; run_r04_5 || failed=1; run_r05 || failed=1; run_r06 || failed=1; summary $failed ;;
+  *) echo "usage: $0 [all|r01|r02|r03|r04|r04.5|r05|r06|safe|fromzero|naive|nonidem|ambiguous|loss|lossnoguard|multi|multiloss|r02-safe|r02-multi|r02-loss|r02-naive|r02-nonidem|r02-lossnoguard|r03-safe|r03-concurrent|r03-loss|r03-noid|r03-compensate|r03-lossnoguard|r04-safe|r04-separate|r04-commitonreject|r04.5-safe|r04.5-concurrent|r04.5-loss|r04.5-norecovery|r04.5-nomark|r04.5-settlebefore|r05-safe|r05-concurrent|r05-loss|r05-nocheck|r05-rejectreplay|r06-safe|r06-concurrent|r06-loss|r06-nocheck|r06-checkbefore|r06-rejectreplay]"; exit 2 ;;
 esac

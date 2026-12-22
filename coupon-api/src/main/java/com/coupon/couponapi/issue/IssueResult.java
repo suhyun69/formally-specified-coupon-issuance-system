@@ -14,6 +14,10 @@ public enum IssueResult {
     NOT_MEMBER(HttpStatus.FORBIDDEN),
     /** ReserveAtomic(s): ~eligible[s]. 회원이지만 캠페인의 대상 등급이 아님 (R05). */
     NOT_ELIGIBLE(HttpStatus.FORBIDDEN),
+    /** ReserveAtomic(s): now < OpensAt. 발급 기간 전 (R06). */
+    NOT_OPEN(HttpStatus.CONFLICT),
+    /** ReserveAtomic(s): now >= ClosesAt. 발급 기간이 끝남 (R06). */
+    CLOSED(HttpStatus.CONFLICT),
     /** ReserveAtomic(s): FreeSlots(u) = {}. 회원별 한도만큼 이미 받음(선점함). */
     MEMBER_LIMIT(HttpStatus.CONFLICT),
     /** ReserveAtomic(s): redisCount >= Limit. */

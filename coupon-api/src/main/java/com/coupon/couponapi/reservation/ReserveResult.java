@@ -12,5 +12,9 @@ public enum ReserveResult {
     /** redisCount >= Limit */
     SOLD_OUT,
     /** ~eligible[s]: 대상 등급이 아니고, 같은 요청 ID 로 앞서 선점한 자리도 없음 (R05) */
-    NOT_ELIGIBLE
+    NOT_ELIGIBLE,
+    /** now < OpensAt: 발급 기간 전이고, 같은 요청 ID 로 앞서 선점한 자리도 없음 (R06) */
+    NOT_OPEN,
+    /** now >= ClosesAt: 발급 기간이 끝났고, 같은 요청 ID 로 앞서 선점한 자리도 없음 (R06) */
+    CLOSED
 }

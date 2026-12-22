@@ -1,5 +1,6 @@
 package com.coupon.consumer.domain;
 
+import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
 import com.coupon.common.tla.TlaConstant;
 import com.coupon.common.tla.TlaVariable;
@@ -18,9 +19,9 @@ import java.util.stream.Collectors;
 import org.springframework.data.domain.Persistable;
 
 /**
- * 캠페인 하나(쿠폰 한 종)의 한도, 대상 등급, 발급 수. 명세의 인스턴스 하나에 해당하며, 이 값들의 유일한 원본이다.
+ * 캠페인 하나(쿠폰 한 종)의 한도, 대상 등급, 발급 기간, 발급 수. 명세의 인스턴스 하나에 해당하며, 이 값들의 유일한 원본이다.
  *
- * <p>시작하기 전에만 한도와 대상 등급을 바꿀 수 있다. 시작한 뒤에는 바뀌지 않으므로 명세가 상수로 둘 수 있고,
+ * <p>시작하기 전에만 한도, 대상 등급, 발급 기간을 바꿀 수 있다. 시작한 뒤에는 바뀌지 않으므로 명세가 상수로 둘 수 있고,
  * coupon-api 가 캐시해도 된다.
  *
  * <p>명세의 DbLimitGuard = TRUE 도 이 행이 구현한다. 발급 INSERT 와 같은 트랜잭션에서
@@ -53,12 +54,22 @@ public class Campaign implements Persistable<Long> {
     @Column(name = "eligible_grades", length = 200)
     private String eligibleGrades;
 
+    /** 명세 R06 의 OpensAt. null 이면 제한이 없다. */
+    @TlaConstant("OpensAt")
+    @Column(name = "opens_at")
+    private Instant opensAt;
+
+    /** 명세 R06 의 ClosesAt. 이 시각부터는 새로 발급하지 않는다. null 이면 제한이 없다. */
+    @TlaConstant("ClosesAt")
+    @Column(name = "closes_at")
+    private Instant closesAt;
+
     /** 명세의 dbCount 를 DB 가 직접 세는 값. issued_coupon 의 행 수와 항상 같다. */
     @TlaVariable("dbCount")
     @Column(name = "issued", nullable = false)
     private long issued;
 
-    /** 시작한 시각. null 이면 아직 시작하지 않았다. */
+    /** 캠페인을 시작한 시각. 설정이 고정되고 요청을 받기 시작한다. 발급 기간과는 다르다. null 이면 아직 시작하지 않았다. */
     @Column(name = "started_at")
     private Instant startedAt;
 
@@ -69,12 +80,14 @@ public class Campaign implements Persistable<Long> {
     }
 
     public Campaign(long couponId, String name, long totalLimit, int perMemberLimit,
-                    Set<MemberGrade> eligibleGrades) {
+                    Set<MemberGrade> eligibleGrades, IssuePeriod period) {
         this.couponId = couponId;
         this.name = name;
         this.totalLimit = totalLimit;
         this.perMemberLimit = perMemberLimit;
         this.eligibleGrades = toColumn(eligibleGrades);
+        this.opensAt = period.opensAt();
+        this.closesAt = period.closesAt();
         this.issued = 0;
     }
 
@@ -121,6 +134,10 @@ public class Campaign implements Persistable<Long> {
             throw new IllegalArgumentException("대상 등급은 하나 이상이어야 합니다");
         }
         return grades.stream().sorted().map(MemberGrade::name).collect(Collectors.joining(","));
+    }
+
+    public IssuePeriod getPeriod() {
+        return new IssuePeriod(opensAt, closesAt);
     }
 
     public long getIssued() {

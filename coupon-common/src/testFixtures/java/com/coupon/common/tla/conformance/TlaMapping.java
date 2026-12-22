@@ -4,7 +4,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * R01 ~ R05 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
+ * R01 ~ R06 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
  * <ul>
  *   <li>각 모듈의 적합성 테스트는 자기 몫의 이름이 실제 코드에 어노테이션으로 붙어 있는지 확인한다.</li>
  *   <li>coupon-common 의 커버리지 테스트는 이 표가 명세의 모든 이름을 빠짐없이 덮는지 확인한다.</li>
@@ -41,17 +41,19 @@ public final class TlaMapping {
             "CommitOffset");
 
     /** 코드로 구현하지 않는 액션과 그 이유. */
-    public static final Map<String, String> MODEL_ONLY_ACTIONS = Map.of(
-            "ReadStock", "잘못된 설계(AtomicReserve = FALSE) 전용. 구현은 ReserveAtomic 만 쓴다",
-            "WriteStock", "잘못된 설계(AtomicReserve = FALSE) 전용",
-            "ReadSlot", "R02 의 잘못된 설계(AtomicReserve = FALSE) 전용",
-            "WriteSlot", "R02 의 잘못된 설계(AtomicReserve = FALSE) 전용",
-            "PublishAmbiguousFailureCompensate", "잘못된 설계(CompensateOnAmbiguousFailure = TRUE) 전용",
-            "ServerCrash", "장애: coupon-api 프로세스 종료. 코드가 아니라 환경이 일으킨다",
-            "ConsumerCrash", "장애: 오프셋 커밋 전 컨슈머 종료. Kafka 가 재전달한다",
-            "IssueFail", "장애: 발급 트랜잭션 도중의 SQL 오류나 컨슈머 종료. DB 가 롤백하고 Kafka 가 재전달한다",
-            "RecoverFail", "장애: 복구 작업의 발행 실패나 종료. 미확인 목록에 남아 다음 번에 다시 고른다",
-            "RedisDataLoss", "장애: Redis 재시작·장애 조치·키 삭제로 선점 데이터 유실");
+    public static final Map<String, String> MODEL_ONLY_ACTIONS = Map.ofEntries(
+            Map.entry("ReadStock", "잘못된 설계(AtomicReserve = FALSE) 전용. 구현은 ReserveAtomic 만 쓴다"),
+            Map.entry("WriteStock", "잘못된 설계(AtomicReserve = FALSE) 전용"),
+            Map.entry("ReadSlot", "R02 의 잘못된 설계(AtomicReserve = FALSE) 전용"),
+            Map.entry("WriteSlot", "R02 의 잘못된 설계(AtomicReserve = FALSE) 전용"),
+            Map.entry("PublishAmbiguousFailureCompensate", "잘못된 설계(CompensateOnAmbiguousFailure = TRUE) 전용"),
+            Map.entry("ServerCrash", "장애: coupon-api 프로세스 종료. 코드가 아니라 환경이 일으킨다"),
+            Map.entry("ConsumerCrash", "장애: 오프셋 커밋 전 컨슈머 종료. Kafka 가 재전달한다"),
+            Map.entry("IssueFail", "장애: 발급 트랜잭션 도중의 SQL 오류나 컨슈머 종료. DB 가 롤백하고 Kafka 가 재전달한다"),
+            Map.entry("RecoverFail", "장애: 복구 작업의 발행 실패나 종료. 미확인 목록에 남아 다음 번에 다시 고른다"),
+            Map.entry("RedisDataLoss", "장애: Redis 재시작·장애 조치·키 삭제로 선점 데이터 유실"),
+            Map.entry("Tick", "시간의 흐름"),
+            Map.entry("CheckPeriodEarly", "R06 의 잘못된 설계(PeriodCheck = beforeReserve) 전용"));
 
     // ---------------------------------------------------------------- 변수
 
@@ -81,6 +83,8 @@ public final class TlaMapping {
             Map.entry("redisDataLosses", "장애 주입 횟수를 세는 모델 변수"),
             Map.entry("approved", "R05 의 검증용 기록. 처리할 때 실제로 대상이었던 요청의 집합"),
             Map.entry("falseRejection", "R05 의 검증용 기록. 쿠폰이 발급될 요청을 거절한 적이 있는가"),
+            Map.entry("now", "Redis 시계. reserve_atomic.lua 가 TIME 으로 읽는다"),
+            Map.entry("reservedAt", "R06 의 검증용 기록. 새 자리를 선점한 요청과 그 시각"),
             Map.entry("gradeChanges", "등급이 바뀐 횟수. 모델 크기를 제한하기 위한 변수"));
 
     // ---------------------------------------------------------------- 상수
@@ -92,11 +96,13 @@ public final class TlaMapping {
             "Limit", "PerMemberLimit", "Users", "RequestIds", "Servers", "MaxPublishAttempts", "AtomicReserve",
             "CompensateOnAmbiguousFailure", "ReplayByRequestId", "CompensateReplayed",
             "Reconcilers", "RecoverPending", "MarkOnClaim", "SettleAfterAck",
-            "EligibleGrades", "EligibilityCheck", "ReplayIneligible");
+            "EligibleGrades", "EligibilityCheck", "ReplayIneligible",
+            "OpensAt", "ClosesAt", "PeriodCheck", "ReplayOutsidePeriod");
 
     public static final Set<String> COUPON_CONSUMER_CONSTANTS = Set.of(
             "Limit", "PerMemberLimit", "MaxRedelivery", "IdempotentConsumer", "DbLimitGuard", "DbMemberGuard",
-            "DbRequestGuard", "IssueEvents", "Consumers", "SingleTransaction", "RollbackOnReject", "EligibleGrades");
+            "DbRequestGuard", "IssueEvents", "Consumers", "SingleTransaction", "RollbackOnReject", "EligibleGrades",
+            "OpensAt", "ClosesAt");
 
     public static final Map<String, String> MODEL_ONLY_CONSTANTS = Map.of(
             "InitialIssued", "모델 검사를 한도 근처에서 시작하기 위한 값. 운영에서는 0",
@@ -106,6 +112,7 @@ public final class TlaMapping {
             "NoMessage", "'복구 중인 선점 없음'. Java 에서는 Optional.empty()",
             "NoGrade", "'회원이 아님'. Java 에서는 Optional.empty()",
             "MaxGradeChanges", "모델 크기 제한. 운영에서는 등급이 몇 번이든 바뀔 수 있다",
+            "MaxTime", "모델 크기 제한",
             "MaxRequests", "모델 크기 제한. 운영에서는 클라이언트가 몇 번이든 재시도할 수 있다",
             "MaxRedisDataLoss", "장애 주입 범위. 운영에서는 Redis 유실이 몇 번이든 일어날 수 있다고 본다");
 
@@ -118,7 +125,8 @@ public final class TlaMapping {
             "RedisNoOverReserve", "RedisConsistent", "IssuedOnlyIfReserved", "TopicOnlyReserved",
             "OnlyMembersIssued", "SlotExclusive", "OneReservationPerRequest",
             "NoStrandedReservation", "PendingOnlyReserved", "ReservationsSettle",
-            "OnlyEligibleIssued", "OnlyEligibleReserved", "NoFalseRejection");
+            "OnlyEligibleIssued", "OnlyEligibleReserved", "NoFalseRejection",
+            "NewReservationInPeriod", "IssuedReservedInPeriod");
 
     public static final Set<String> COUPON_CONSUMER_INVARIANTS = Set.of(
             "NoOverIssuance", "NoDuplicateIssuance", "IssuedMonotonic", "MemberLimit", "NoDuplicateSlot",

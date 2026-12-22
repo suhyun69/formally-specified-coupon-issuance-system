@@ -7,6 +7,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.reset;
 
+import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.member.MemberGrade;
 import com.coupon.common.tla.TlaInvariant;
@@ -203,7 +204,7 @@ class IssueAtomicityTest {
     }
 
     private void start(long coupon, long totalLimit) {
-        campaignService.create(coupon, "campaign-" + coupon, totalLimit, 1, MemberGrade.ALL);
+        campaignService.create(coupon, "campaign-" + coupon, totalLimit, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
         campaignService.start(coupon);
     }
 

@@ -3,6 +3,7 @@ package com.coupon.couponapi.campaign;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignApiUnavailableException;
 import com.coupon.couponapi.campaign.CampaignClient.CampaignNotFoundException;
@@ -13,6 +14,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,8 +58,8 @@ class CampaignClientTest {
     @Test
     void 시작한_캠페인은_한_번만_조회한다() {
         body = campaign(100, 2, true);
-        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2, MemberGrade.ALL));
-        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2, MemberGrade.ALL));
+        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2, MemberGrade.ALL, IssuePeriod.ALWAYS));
+        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 100, 2, MemberGrade.ALL, IssuePeriod.ALWAYS));
         assertThat(calls).hasValue(1);
     }
 
@@ -67,7 +69,7 @@ class CampaignClientTest {
         assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignNotStartedException.class);
 
         body = campaign(200, 3, true);
-        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 200, 3, MemberGrade.ALL));
+        assertThat(client.getStarted(1L)).isEqualTo(new Campaign(1L, 200, 3, MemberGrade.ALL, IssuePeriod.ALWAYS));
     }
 
     @Test
@@ -90,6 +92,17 @@ class CampaignClientTest {
     }
 
     @Test
+    void 발급_기간을_읽고_없으면_발급하지_않는다() {
+        body = campaign(100, 1, true).replace("\"period\":{\"opensAt\":null,\"closesAt\":null},", "");
+        assertThatThrownBy(() -> client.getStarted(1L)).isInstanceOf(CampaignApiUnavailableException.class);
+
+        body = campaign(100, 1, true).replace("\"opensAt\":null,\"closesAt\":null",
+                "\"opensAt\":\"2026-12-24T00:00:00Z\",\"closesAt\":\"2026-12-25T00:00:00+09:00\"");
+        assertThat(client.getStarted(1L).period()).isEqualTo(new IssuePeriod(
+                Instant.parse("2026-12-24T00:00:00Z"), Instant.parse("2026-12-24T15:00:00Z")));
+    }
+
+    @Test
     void 시작한_캠페인_목록을_읽는다() {
         body = "[1,7]";
         assertThat(client.startedCouponIds()).containsExactly(1L, 7L);
@@ -99,6 +112,6 @@ class CampaignClientTest {
 
     private static String campaign(long totalLimit, int perMemberLimit, boolean started) {
         return "{\"couponId\":1,\"name\":\"c\",\"totalLimit\":" + totalLimit + ",\"perMemberLimit\":" + perMemberLimit
-                + ",\"eligibleGrades\":[\"BASIC\",\"SILVER\",\"GOLD\",\"VIP\"],\"started\":" + started + "}";
+                + ",\"eligibleGrades\":[\"BASIC\",\"SILVER\",\"GOLD\",\"VIP\"],\"period\":{\"opensAt\":null,\"closesAt\":null},\"started\":" + started + "}";
     }
 }

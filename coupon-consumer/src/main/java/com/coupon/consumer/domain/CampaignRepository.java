@@ -44,6 +44,13 @@ public interface CampaignRepository extends JpaRepository<Campaign, Long> {
     int changeEligibleGradesIfNotStarted(@Param("couponId") long couponId,
                                          @Param("eligibleGrades") String eligibleGrades);
 
+    /** 시작하지 않은 캠페인의 발급 기간만 바꾼다. @return 0 이면 캠페인이 없거나 이미 시작함 */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Campaign c set c.opensAt = :opensAt, c.closesAt = :closesAt "
+            + "where c.couponId = :couponId and c.startedAt is null")
+    int changePeriodIfNotStarted(@Param("couponId") long couponId, @Param("opensAt") Instant opensAt,
+                                 @Param("closesAt") Instant closesAt);
+
     @Query("select c.couponId from Campaign c where c.startedAt is not null order by c.couponId")
     List<Long> findStartedCouponIds();
 

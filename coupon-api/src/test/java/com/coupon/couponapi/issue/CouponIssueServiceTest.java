@@ -13,6 +13,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.member.MemberGrade;
 import com.coupon.common.tla.TlaInvariant;
@@ -40,7 +41,7 @@ class CouponIssueServiceTest {
     private static final String U = "u1";
     private static final String REQUEST = "r1";
     private static final int SLOT = 2;
-    private static final Campaign CAMPAIGN = new Campaign(COUPON, 10_000, 2, MemberGrade.ALL);
+    private static final Campaign CAMPAIGN = new Campaign(COUPON, 10_000, 2, MemberGrade.ALL, IssuePeriod.ALWAYS);
     private static final int MAX_PUBLISH_ATTEMPTS = 3;
 
     private CampaignClient campaignClient;
@@ -90,7 +91,7 @@ class CouponIssueServiceTest {
     @Test
     @TlaInvariant({"OnlyEligibleIssued", "OnlyEligibleReserved"})
     void 대상_등급이_아니면_자격_없음으로_선점을_요청하고_발행하지_않는다() {
-        Campaign vipOnly = new Campaign(COUPON, 10_000, 2, Set.of(MemberGrade.VIP));
+        Campaign vipOnly = new Campaign(COUPON, 10_000, 2, Set.of(MemberGrade.VIP), IssuePeriod.ALWAYS);
         when(campaignClient.getStarted(COUPON)).thenReturn(vipOnly);
         when(reservations.reserveAtomic(vipOnly, U, REQUEST, false)).thenReturn(Reservation.NOT_ELIGIBLE);
 
@@ -107,7 +108,7 @@ class CouponIssueServiceTest {
     @Test
     @TlaInvariant("NoFalseRejection")
     void 선점한_뒤_등급이_바뀐_요청의_재시도는_거절하지_않는다() {
-        Campaign vipOnly = new Campaign(COUPON, 10_000, 2, Set.of(MemberGrade.VIP));
+        Campaign vipOnly = new Campaign(COUPON, 10_000, 2, Set.of(MemberGrade.VIP), IssuePeriod.ALWAYS);
         when(campaignClient.getStarted(COUPON)).thenReturn(vipOnly);
         when(reservations.reserveAtomic(vipOnly, U, REQUEST, false)).thenReturn(Reservation.replayed(SLOT));
         when(publisher.publish(any())).thenReturn(PublishOutcome.ACKED);
@@ -116,10 +117,16 @@ class CouponIssueServiceTest {
     }
 
     @Test
-    @TlaInvariant({"IssuedOnlyIfReserved", "TopicOnlyReserved"})
+    @TlaInvariant({"IssuedOnlyIfReserved", "TopicOnlyReserved", "IssuedReservedInPeriod"})
     void 선점에_실패하면_발행하지_않는다() {
         when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.SOLD_OUT);
         assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.SOLD_OUT);
+
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.NOT_OPEN);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.NOT_OPEN);
+
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.CLOSED);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.CLOSED);
 
         when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.MEMBER_LIMIT);
         assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.MEMBER_LIMIT);

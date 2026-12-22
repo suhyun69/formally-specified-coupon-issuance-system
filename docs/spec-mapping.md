@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 여섯 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증), [R06(기간 검증)](#r06-기간-검증)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 일곱 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -239,3 +239,23 @@ R03의 요청 처리에 미확인 목록과 복구 작업을 더한 명세입니
 | `OnlyEligibleIssued` | `CouponIssueServiceTest`, `MemberApiTest`, `scripts/verify-eligibility.sh` |
 | `OnlyEligibleReserved` | `ReserveAtomicRedisTest`, `CouponIssueServiceTest` |
 | `NoFalseRejection` | `ReserveAtomicRedisTest`, `CouponIssueServiceTest` |
+
+## R06 기간 검증
+
+명세: [`spec/R06_IssuePeriod.tla`](../spec/R06_IssuePeriod.tla), 기준 모델: [`spec/R06_IssuePeriod.cfg`](../spec/R06_IssuePeriod.cfg)
+
+| R06 명세 | 코드 |
+|---|---|
+| `OpensAt`, `ClosesAt` | `IssuePeriod`. 원본은 coupon-consumer의 `campaign.opens_at`, `closes_at`이고 coupon-api는 `CampaignClient`로 읽습니다. 시작한 뒤에는 `CampaignRepository#changePeriodIfNotStarted`가 변경을 막습니다. `null`이면 그쪽 제한이 없습니다 |
+| `now`, `Tick` | 모델 전용. Redis 시계이고 `reserve_atomic.lua`가 `TIME`으로 읽습니다 |
+| `ReserveAtomic(s)`, `PeriodCheck = "atReserve"` | `CouponReservationRepository#reserveAtomic` + `reserve_atomic.lua`. 기간 전이면 `NOT_OPEN`, 끝났으면 `CLOSED` |
+| `ReplayOutsidePeriod = TRUE` | `reserve_atomic.lua`가 같은 요청 ID의 선점을 먼저 찾고, 없을 때만 기간을 봅니다 |
+| `CheckPeriodEarly(s)` | 모델 전용. 잘못된 설계(`PeriodCheck = "beforeReserve"`)의 반례용 |
+| `RepublishPending(r)` | `PendingReservationReconciler`. 기간을 확인하지 않습니다 |
+| `reservedAt`, `falseRejection`, `MaxTime` | 모델 전용 |
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `NewReservationInPeriod` | `ReserveAtomicRedisTest`: 기간의 경계, 종료 시각에 걸친 동시 요청 |
+| `IssuedReservedInPeriod` | `CouponIssueServiceTest`, `scripts/verify-issue-period.sh` |
+| `NoFalseRejection` | `ReserveAtomicRedisTest`: 종료 뒤의 재시도와 복구 |

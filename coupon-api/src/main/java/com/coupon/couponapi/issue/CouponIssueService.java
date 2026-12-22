@@ -34,6 +34,8 @@ import org.springframework.stereotype.Service;
  * 자격은 요청을 처리할 때의 회원 등급으로 판정하고, 그 뒤에 등급이 바뀌어도 발급을 취소하지 않는다 (R05).
  * 토픽에는 자격을 확인하고 선점한 요청만 가므로 coupon-consumer 는 자격을 다시 확인하지 않는다.
  *
+ * 발급 기간은 reserveAtomic 이 Redis 시계로 확인한다. 기간 안에 선점한 요청은 종료 시각이 지나도 끝까지 발급한다 (R06).
+ *
  * 같은 요청 ID 로 다시 요청하면 앞서 선점한 자리를 재사용해 같은 메시지를 다시 발행한다 (R03).
  * 앞선 요청이 발행 전에 죽었으면 이때 발급되고, 이미 발행됐으면 coupon-consumer 가 중복을 무시한다.
  *
@@ -90,6 +92,14 @@ public class CouponIssueService {
             case NOT_ELIGIBLE -> {
                 s.finish();
                 yield IssueResult.NOT_ELIGIBLE;
+            }
+            case NOT_OPEN -> {
+                s.finish();
+                yield IssueResult.NOT_OPEN;
+            }
+            case CLOSED -> {
+                s.finish();
+                yield IssueResult.CLOSED;
             }
             case OK, REPLAYED -> {
                 s.toPublish(reserved.slot(), reserved.result() == ReserveResult.REPLAYED);
