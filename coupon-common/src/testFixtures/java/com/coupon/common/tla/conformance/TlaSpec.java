@@ -13,12 +13,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * spec/CouponIssuance.tla 와 spec/CouponIssuance.cfg 를 읽어 상수·변수·액션·불변식 이름을 뽑는다.
+ * spec/R01_CouponIssuance.tla 와 spec/R01_CouponIssuance.cfg 를 읽어 상수·변수·액션·불변식 이름을 뽑는다.
  * 코드 쪽 이름이 명세와 어긋나면 적합성 테스트가 실패하도록 하기 위한 최소한의 파서다.
  */
 public final class TlaSpec {
 
-    public static final String MODULE = "CouponIssuance";
+    public static final String MODULE = "R01_CouponIssuance";
 
     private static final Pattern IDENT = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
     private static final Pattern DEFINITION = Pattern.compile("^([A-Za-z][A-Za-z0-9_]*)(\\([^)]*\\))?\\s*==");
@@ -119,7 +119,7 @@ public final class TlaSpec {
         return actions;
     }
 
-    /** CouponIssuance.cfg 가 검사하는 불변식·시간 성질 이름들. */
+    /** R01_CouponIssuance.cfg 가 검사하는 불변식·시간 성질 이름들. */
     public Set<String> invariants() {
         return invariants;
     }

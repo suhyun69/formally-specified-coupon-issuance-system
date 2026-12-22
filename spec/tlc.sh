@@ -1,14 +1,26 @@
 #!/usr/bin/env bash
-# CouponIssuance.tla 를 TLC 로 모델 검사한다.
+# R01_CouponIssuance.tla (총 발급 한도), R02_PerMemberLimit.tla (회원별 한도) 를 TLC 로 모델 검사한다.
 #
 #   ./tlc.sh            모든 모델 실행 후 기대 결과와 비교 (안전 설계 = 통과, 반례 설계 = 위반 발견)
-#   ./tlc.sh safe       CouponIssuance.cfg                       (1만 장 경계, 통과해야 함)
-#   ./tlc.sh fromzero   CouponIssuance_FromZero.cfg              (0 -> 매진 전 구간, 통과해야 함)
-#   ./tlc.sh naive      CouponIssuance_NaiveRedis.cfg            (반례가 나와야 함)
-#   ./tlc.sh nonidem    CouponIssuance_NonIdempotentConsumer.cfg (반례가 나와야 함)
-#   ./tlc.sh ambiguous  CouponIssuance_CompensateOnAmbiguous.cfg (반례가 나와야 함)
-#   ./tlc.sh loss       CouponIssuance_RedisDataLoss.cfg         (Redis 유실 + DB 방어선, 통과해야 함)
-#   ./tlc.sh lossnoguard CouponIssuance_RedisDataLossNoDbGuard.cfg (Redis 유실, DB 방어선 없음, 반례가 나와야 함)
+#   ./tlc.sh r01        R01 모델만 모두 실행
+#   ./tlc.sh r02        R02 모델만 모두 실행
+#
+# R01 총 발급 한도
+#   ./tlc.sh safe       R01_CouponIssuance.cfg                       (1만 장 경계, 통과해야 함)
+#   ./tlc.sh fromzero   R01_CouponIssuance_FromZero.cfg              (0 -> 매진 전 구간, 통과해야 함)
+#   ./tlc.sh naive      R01_CouponIssuance_NaiveRedis.cfg            (반례가 나와야 함)
+#   ./tlc.sh nonidem    R01_CouponIssuance_NonIdempotentConsumer.cfg (반례가 나와야 함)
+#   ./tlc.sh ambiguous  R01_CouponIssuance_CompensateOnAmbiguous.cfg (반례가 나와야 함)
+#   ./tlc.sh loss       R01_CouponIssuance_RedisDataLoss.cfg         (Redis 유실 + DB 방어선, 통과해야 함)
+#   ./tlc.sh lossnoguard R01_CouponIssuance_RedisDataLossNoDbGuard.cfg (Redis 유실, DB 방어선 없음, 반례가 나와야 함)
+#
+# R02 회원별 한도
+#   ./tlc.sh r02-safe        R02_PerMemberLimit.cfg                       (회원당 1장, 통과해야 함)
+#   ./tlc.sh r02-multi       R02_PerMemberLimit_Multi.cfg                 (회원당 2장, 통과해야 함)
+#   ./tlc.sh r02-loss        R02_PerMemberLimit_RedisDataLoss.cfg         (Redis 유실 + DB 방어선, 통과해야 함)
+#   ./tlc.sh r02-naive       R02_PerMemberLimit_NaiveRedis.cfg            (반례가 나와야 함)
+#   ./tlc.sh r02-nonidem     R02_PerMemberLimit_NonIdempotentConsumer.cfg (반례가 나와야 함)
+#   ./tlc.sh r02-lossnoguard R02_PerMemberLimit_RedisDataLossNoDbGuard.cfg (반례가 나와야 함)
 #
 # 필요: Java 11+. tla2tools.jar 가 없으면 tlaplus 공식 GitHub 릴리스에서 받아 .tools/ 에 둔다.
 # TLA2TOOLS 환경 변수로 다른 jar 경로를 지정할 수 있다.
@@ -16,7 +28,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-SPEC=CouponIssuance
+R01=R01_CouponIssuance
+R02=R02_PerMemberLimit
 JAR="${TLA2TOOLS:-.tools/tla2tools.jar}"
 JAR_URL="https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar"
 WORKERS="${TLC_WORKERS:-auto}"
@@ -29,7 +42,11 @@ fi
 
 # run <cfg> <expect: pass|violation>
 run() {
-  local cfg=$1 expect=$2 log rc
+  local cfg=$1 expect=$2 spec log rc
+  case "$cfg" in
+    "$R01"*) spec=$R01 ;;
+    "$R02"*) spec=$R02 ;;
+  esac
   log=".tools/$(basename "$cfg" .cfg).log"
   mkdir -p .tools
   echo
@@ -40,7 +57,7 @@ run() {
   java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
        -workers "$WORKERS" -deadlock -cleanup \
        -metadir ".tools/states/$(basename "$cfg" .cfg)" \
-       -config "$cfg" "$SPEC.tla" 2>&1 | tee "$log"
+       -config "$cfg" "$spec.tla" 2>&1 | tee "$log"
   rc=${PIPESTATUS[0]}
   set -e
 
@@ -51,31 +68,59 @@ run() {
     echo ">> FAIL: $cfg 에서 통과를 기대했지만 오류가 발생 (exit $rc)"; return 1
   else
     if grep -q "is violated" "$log"; then
-      echo ">> OK: $cfg 에서 기대한 반례(초과 발급)를 찾음"; return 0
+      echo ">> OK: $cfg 에서 기대한 반례(한도 초과)를 찾음"; return 0
     fi
     echo ">> FAIL: $cfg 에서 반례를 기대했지만 찾지 못함 (exit $rc)"; return 1
   fi
 }
 
+run_r01() {
+  local failed=0
+  run "$R01.cfg"                            pass      || failed=1
+  run "${R01}_FromZero.cfg"                 pass      || failed=1
+  run "${R01}_NaiveRedis.cfg"               violation || failed=1
+  run "${R01}_NonIdempotentConsumer.cfg"    violation || failed=1
+  run "${R01}_CompensateOnAmbiguous.cfg"    violation || failed=1
+  run "${R01}_RedisDataLoss.cfg"            pass      || failed=1
+  run "${R01}_RedisDataLossNoDbGuard.cfg"   violation || failed=1
+  return $failed
+}
+
+run_r02() {
+  local failed=0
+  run "$R02.cfg"                            pass      || failed=1
+  run "${R02}_Multi.cfg"                    pass      || failed=1
+  run "${R02}_RedisDataLoss.cfg"            pass      || failed=1
+  run "${R02}_NaiveRedis.cfg"               violation || failed=1
+  run "${R02}_NonIdempotentConsumer.cfg"    violation || failed=1
+  run "${R02}_RedisDataLossNoDbGuard.cfg"   violation || failed=1
+  return $failed
+}
+
+# summary <failed>: 결과를 출력하고 종료한다.
+summary() {
+  echo
+  if [[ $1 -eq 0 ]]; then echo ">> 전체 결과: 기대와 일치"; else echo ">> 전체 결과: 불일치 있음"; fi
+  exit "$1"
+}
+
+failed=0
 case "${1:-all}" in
-  safe)     run "$SPEC.cfg" pass ;;
-  fromzero) run "${SPEC}_FromZero.cfg" pass ;;
-  naive)    run "${SPEC}_NaiveRedis.cfg" violation ;;
-  nonidem)  run "${SPEC}_NonIdempotentConsumer.cfg" violation ;;
-  ambiguous) run "${SPEC}_CompensateOnAmbiguous.cfg" violation ;;
-  loss)     run "${SPEC}_RedisDataLoss.cfg" pass ;;
-  lossnoguard) run "${SPEC}_RedisDataLossNoDbGuard.cfg" violation ;;
-  all)
-    failed=0
-    run "$SPEC.cfg"                            pass      || failed=1
-    run "${SPEC}_FromZero.cfg"                 pass      || failed=1
-    run "${SPEC}_NaiveRedis.cfg"               violation || failed=1
-    run "${SPEC}_NonIdempotentConsumer.cfg"    violation || failed=1
-    run "${SPEC}_CompensateOnAmbiguous.cfg"    violation || failed=1
-    run "${SPEC}_RedisDataLoss.cfg"            pass      || failed=1
-    run "${SPEC}_RedisDataLossNoDbGuard.cfg"   violation || failed=1
-    echo
-    if [[ $failed -eq 0 ]]; then echo ">> 전체 결과: 기대와 일치"; else echo ">> 전체 결과: 불일치 있음"; fi
-    exit $failed ;;
-  *) echo "usage: $0 [all|safe|fromzero|naive|nonidem|ambiguous|loss|lossnoguard]"; exit 2 ;;
+  safe)        run "$R01.cfg" pass ;;
+  fromzero)    run "${R01}_FromZero.cfg" pass ;;
+  naive)       run "${R01}_NaiveRedis.cfg" violation ;;
+  nonidem)     run "${R01}_NonIdempotentConsumer.cfg" violation ;;
+  ambiguous)   run "${R01}_CompensateOnAmbiguous.cfg" violation ;;
+  loss)        run "${R01}_RedisDataLoss.cfg" pass ;;
+  lossnoguard) run "${R01}_RedisDataLossNoDbGuard.cfg" violation ;;
+  r02-safe)        run "$R02.cfg" pass ;;
+  r02-multi)       run "${R02}_Multi.cfg" pass ;;
+  r02-loss)        run "${R02}_RedisDataLoss.cfg" pass ;;
+  r02-naive)       run "${R02}_NaiveRedis.cfg" violation ;;
+  r02-nonidem)     run "${R02}_NonIdempotentConsumer.cfg" violation ;;
+  r02-lossnoguard) run "${R02}_RedisDataLossNoDbGuard.cfg" violation ;;
+  r01) run_r01 || failed=1; summary $failed ;;
+  r02) run_r02 || failed=1; summary $failed ;;
+  all) run_r01 || failed=1; run_r02 || failed=1; summary $failed ;;
+  *) echo "usage: $0 [all|r01|r02|safe|fromzero|naive|nonidem|ambiguous|loss|lossnoguard|r02-safe|r02-multi|r02-loss|r02-naive|r02-nonidem|r02-lossnoguard]"; exit 2 ;;
 esac

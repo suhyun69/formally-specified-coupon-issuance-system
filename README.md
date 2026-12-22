@@ -36,21 +36,43 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 ./spec/tlc.sh all
 ```
 
+| 요구사항 | 명세 | 핵심 성질 |
+|---|---|---|
+| R01 총 발급 한도 보장 | [`R01_CouponIssuance.tla`](spec/R01_CouponIssuance.tla) | `NoOverIssuance` |
+| R02 회원별 한도 보장. 동시에 여러 번 요청해도 회원별 한도 준수 | [`R02_PerMemberLimit.tla`](spec/R02_PerMemberLimit.tla) | `MemberLimit` |
+
+### R01 총 발급 한도
+
 | 모델 | 설계 | 결과 |
 |---|---|---|
-| `CouponIssuance.cfg` | 안전한 설계. 9,997장 발급 시점부터 한도 10,000장까지, 서버 3대, 회원 4명 | 통과 (약 1분) |
-| `CouponIssuance_FromZero.cfg` | 안전한 설계. 한도 3장으로 0장부터 매진까지 | 통과 (약 1분) |
-| `CouponIssuance_NaiveRedis.cfg` | Redis에서 읽고 나서 따로 증가 (GET 후 INCR) | 10,001장 반례 |
-| `CouponIssuance_NonIdempotentConsumer.cfg` | 다시 전달된 메시지를 또 INSERT | 10,001장 반례 |
-| `CouponIssuance_CompensateOnAmbiguous.cfg` | 발행 타임아웃을 실패로 보고 선점을 되돌림 | 10,001장 반례 |
-| `CouponIssuance_RedisDataLoss.cfg` | 안전한 설계 + Redis 데이터 유실 장애 | 통과 (약 10초) |
-| `CouponIssuance_RedisDataLossNoDbGuard.cfg` | Redis 데이터 유실 + DB 한도 확인 없음 | 10,001장 반례 |
+| `R01_CouponIssuance.cfg` | 안전한 설계. 9,997장 발급 시점부터 한도 10,000장까지, 서버 3대, 회원 4명 | 통과 (약 1분) |
+| `R01_CouponIssuance_FromZero.cfg` | 안전한 설계. 한도 3장으로 0장부터 매진까지 | 통과 (약 1분) |
+| `R01_CouponIssuance_NaiveRedis.cfg` | Redis에서 읽고 나서 따로 증가 (GET 후 INCR) | 10,001장 반례 |
+| `R01_CouponIssuance_NonIdempotentConsumer.cfg` | 다시 전달된 메시지를 또 INSERT | 10,001장 반례 |
+| `R01_CouponIssuance_CompensateOnAmbiguous.cfg` | 발행 타임아웃을 실패로 보고 선점을 되돌림 | 10,001장 반례 |
+| `R01_CouponIssuance_RedisDataLoss.cfg` | 안전한 설계 + Redis 데이터 유실 장애 | 통과 (약 10초) |
+| `R01_CouponIssuance_RedisDataLossNoDbGuard.cfg` | Redis 데이터 유실 + DB 한도 확인 없음 | 10,001장 반례 |
 
 `./spec/tlc.sh naive`처럼 모델 하나만 실행할 수도 있습니다. 반례 모델은 각각 1초 안에 끝납니다.
 
 안전한 설계 모델 세 개는 대칭 축소(`SYMMETRY Symmetry`)를 씁니다. 서버끼리, 회원끼리 이름만 바꾼 상태를 하나로 보는 방식으로, 메인 모델의 상태 수가 약 1억 개에서 84만 개로 줄었습니다. 이 축소는 명세가 서버와 회원을 대칭으로 다룰 때만 쓸 수 있습니다. 특정 서버나 회원을 따로 다루는 조건을 명세에 넣으면 cfg에서 `SYMMETRY`를 빼야 합니다.
 
 반례 모델 중 Redis 단계의 결함을 보이는 세 개(`NaiveRedis`, `NonIdempotentConsumer`, `CompensateOnAmbiguous`)는 그 결함만 드러나도록 DB 한도 확인을 끄고 검사합니다.
+
+### R02 회원별 한도
+
+| 모델 | 설계 | 결과 |
+|---|---|---|
+| `R02_PerMemberLimit.cfg` | 안전한 설계. 회원당 1장(현재 구현), 회원 2명, 서버 3대 | 통과 |
+| `R02_PerMemberLimit_Multi.cfg` | 안전한 설계. 회원당 2장, 한 회원이 서버 3대에 동시 요청 | 통과 |
+| `R02_PerMemberLimit_RedisDataLoss.cfg` | 안전한 설계 + Redis 데이터 유실 장애 | 통과 |
+| `R02_PerMemberLimit_NaiveRedis.cfg` | 회원의 수령 여부를 읽고 나서 따로 기록 | 한 회원에게 2장 반례 |
+| `R02_PerMemberLimit_NonIdempotentConsumer.cfg` | 다시 전달된 메시지를 또 INSERT | 한 회원에게 2장 반례 |
+| `R02_PerMemberLimit_RedisDataLossNoDbGuard.cfg` | Redis 데이터 유실 + DB 유니크 제약 없음 | 한 회원에게 2장 반례 |
+
+R02만 실행하려면 `./spec/tlc.sh r02`를 씁니다. 모델마다 몇 초 안에 끝납니다. 반례 모델은 해당 결함만 드러나도록 DB 유니크 제약을 끄고 검사합니다.
+
+구현의 회원별 한도는 1장입니다. 명세는 회원당 N장까지 다루지만, N을 2 이상으로 운영하려면 이벤트와 유니크 제약에 자리 번호(slot)를 추가하고 R01도 자리 단위로 넓혀야 합니다.
 
 ## 구현이 지키는 규칙
 

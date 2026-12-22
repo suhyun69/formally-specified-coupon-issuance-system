@@ -1,4 +1,4 @@
--- TLA+: ReserveAtomic(s)  (spec/CouponIssuance.tla)
+-- TLA+: ReserveAtomic(s)  (spec/R01_CouponIssuance.tla)
 -- Redis 는 스크립트를 원자적으로 실행하므로 아래 세 단계가 다른 요청과 섞이지 않는다.
 --   if SISMEMBER(redisUsers, u)      -> DUPLICATE
 --   elseif GET(redisCount) >= Limit  -> SOLD_OUT

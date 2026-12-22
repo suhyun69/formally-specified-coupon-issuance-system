@@ -1,4 +1,4 @@
--- TLA+: PublishFailCompensate(s)  (spec/CouponIssuance.tla)
+-- TLA+: PublishFailCompensate(s)  (spec/R01_CouponIssuance.tla)
 --   redisUsers' = redisUsers \ {u}
 --   redisCount' = redisCount - 1
 -- 명세의 Compensate(u): SREM 이 실제로 지웠을 때만 DECR 한다.

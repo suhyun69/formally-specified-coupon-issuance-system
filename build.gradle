@@ -38,7 +38,7 @@ subprojects {
 
     tasks.named('test') {
         useJUnitPlatform()
-        // 명세 파일(spec/CouponIssuance.tla)을 읽는 적합성 테스트를 위해 루트 경로를 넘긴다.
+        // 명세 파일(spec/R01_CouponIssuance.tla)을 읽는 적합성 테스트를 위해 루트 경로를 넘긴다.
         systemProperty 'tla.spec.dir', rootProject.file('spec').absolutePath
         inputs.files(rootProject.fileTree('spec') { include '*.tla', '*.cfg' })
                 .withPropertyName('tlaSpec').withPathSensitivity(PathSensitivity.RELATIVE)

@@ -7,7 +7,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 이 설정값/구성 요소가 spec/CouponIssuance.tla 의 어떤 상수(CONSTANTS)에 대응하는지 표시한다.
+ * 이 설정값/구성 요소가 spec/R01_CouponIssuance.tla 의 어떤 상수(CONSTANTS)에 대응하는지 표시한다.
  * 설계 선택 상수(AtomicReserve 등)는 {@link #value()} 와 함께 코드가 택한 값을 {@link #modelValue()} 로 적는다.
  */
 @Documented

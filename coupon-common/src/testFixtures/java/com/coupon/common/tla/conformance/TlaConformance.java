@@ -80,7 +80,7 @@ public final class TlaConformance {
         assertThat(spec.actions()).as("코드의 @TlaAction 이름은 명세 Next 의 액션이어야 한다").containsAll(actions);
         assertThat(spec.variables()).as("코드의 @TlaVariable 이름은 명세 VARIABLES 에 있어야 한다").containsAll(variables);
         assertThat(spec.constants()).as("코드의 @TlaConstant 이름은 명세 CONSTANTS 에 있어야 한다").containsAll(constants);
-        assertThat(spec.invariants()).as("코드의 @TlaInvariant 이름은 CouponIssuance.cfg 가 검사하는 성질이어야 한다")
+        assertThat(spec.invariants()).as("코드의 @TlaInvariant 이름은 R01_CouponIssuance.cfg 가 검사하는 성질이어야 한다")
                 .containsAll(invariants);
 
         assertThat(actions).as("이 모듈이 구현해야 하는 액션").containsAll(moduleActions);

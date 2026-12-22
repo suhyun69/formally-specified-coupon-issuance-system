@@ -1,6 +1,8 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-명세: [`spec/CouponIssuance.tla`](../spec/CouponIssuance.tla), 기준 모델: [`spec/CouponIssuance.cfg`](../spec/CouponIssuance.cfg)
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. R02(회원별 한도)는 [맨 아래](#r02-회원별-한도)에 따로 정리했습니다.
+
+명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
 코드에서는 `@TlaAction`, `@TlaVariable`, `@TlaConstant`, `@TlaInvariant` 어노테이션으로 이 대응을 표시합니다. 이 문서 내용은 테스트로도 검사합니다.
 
@@ -112,4 +114,24 @@
    - `Cardinality(redisUsers) ≤ Limit`: `RedisNoOverReserve`, `RedisConsistent`
 2. **DB (최종 방어선):** `DbLimitGuard`가 INSERT 트랜잭션 안에서 `dbCount < Limit`일 때만 커밋합니다. Redis 상태와 무관하게 성립합니다.
 
-`CouponIssuance_RedisDataLossNoDbGuard.cfg`는 2번이 없으면 Redis 유실만으로 10,001장이 발급된다는 것을 반례로 보여 줍니다.
+`R01_CouponIssuance_RedisDataLossNoDbGuard.cfg`는 2번이 없으면 Redis 유실만으로 10,001장이 발급된다는 것을 반례로 보여 줍니다.
+
+## R02 회원별 한도
+
+명세: [`spec/R02_PerMemberLimit.tla`](../spec/R02_PerMemberLimit.tla), 기준 모델: [`spec/R02_PerMemberLimit.cfg`](../spec/R02_PerMemberLimit.cfg)
+
+현재 구현은 `PerMemberLimit = 1`인 경우입니다. 자리 번호(slot)가 늘 1이므로 코드에는 slot이 없습니다. 아래 대응은 문서로만 관리하며, 명세 대조 테스트는 아직 R01만 검사합니다.
+
+| R02 명세 | 코드 (`PerMemberLimit = 1`) |
+|---|---|
+| `redisSlots[u] = {1}` | Redis 키 `coupon:{id}:users`에 회원이 있음 |
+| `ReserveAtomic(s)`의 `FreeSlots(u) = {}` | `reserve_atomic.lua`의 `SISMEMBER` → `DUPLICATE` |
+| `dbSlots[u]`, `dbMemberCount[u]` | `issued_coupon`에서 그 회원의 행 |
+| `DbMemberGuard` | 유니크 제약 `uk_issued_coupon_coupon_member` |
+| `ReadSlot(s)`, `WriteSlot(s)` | 모델 전용. 잘못된 설계(`AtomicReserve = FALSE`)의 반례용 |
+| 그 밖의 액션 | R01의 같은 이름과 같음 |
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `MemberLimit`, `NoDuplicateSlot` | `IssuedCouponRepositoryTest`, `ConsumeAndInsertTest`, `CouponIssuedConsumerKafkaTest` |
+| `SlotExclusive` | `ReserveAtomicRedisTest`: 같은 회원이 동시에 200번 요청해도 한 번만 선점 |

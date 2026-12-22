@@ -25,7 +25,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * coupon-issued 토픽 발행. 실패를 "확실한 실패"와 "결과가 불확실한 실패"로 나눈다.
  * 확실하지 않으면 불확실로 본다. 불확실한 실패를 보상하면 초과 발급이 생긴다는 것을
- * CouponIssuance_CompensateOnAmbiguous.cfg 가 반례로 보여 준다.
+ * R01_CouponIssuance_CompensateOnAmbiguous.cfg 가 반례로 보여 준다.
  */
 @Component
 @TlaConstant(value = "CompensateOnAmbiguousFailure", modelValue = "FALSE")

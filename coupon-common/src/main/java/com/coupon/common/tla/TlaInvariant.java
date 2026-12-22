@@ -7,7 +7,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * 이 테스트/검사가 spec/CouponIssuance.cfg 의 어떤 불변식(INVARIANTS)·성질(PROPERTIES)을 확인하는지 표시한다.
+ * 이 테스트/검사가 spec/R01_CouponIssuance.cfg 의 어떤 불변식(INVARIANTS)·성질(PROPERTIES)을 확인하는지 표시한다.
  */
 @Documented
 @Retention(RetentionPolicy.RUNTIME)
