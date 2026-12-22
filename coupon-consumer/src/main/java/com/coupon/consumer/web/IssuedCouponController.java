@@ -3,6 +3,7 @@ package com.coupon.consumer.web;
 import com.coupon.consumer.domain.Campaign;
 import com.coupon.consumer.domain.CampaignRepository;
 import com.coupon.consumer.domain.IssuedCouponRepository;
+import com.coupon.consumer.domain.OutboxRepository;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -15,14 +16,18 @@ public class IssuedCouponController {
 
     private final IssuedCouponRepository repository;
     private final CampaignRepository campaignRepository;
+    private final OutboxRepository outbox;
 
-    public IssuedCouponController(IssuedCouponRepository repository, CampaignRepository campaignRepository) {
+    public IssuedCouponController(IssuedCouponRepository repository, CampaignRepository campaignRepository,
+                                  OutboxRepository outbox) {
         this.repository = repository;
         this.campaignRepository = campaignRepository;
+        this.outbox = outbox;
     }
 
     /**
      * 명세 변수 dbCount 관찰용. 불변식 NoOverIssuance (dbCount <= Limit) 확인에 쓴다.
+     * unpublishedEvents 는 명세 R10 의 outbox 크기다. 계속 0 이 아니면 발급 이벤트가 나가지 못하고 있다.
      * 캠페인이 없으면 dbLimit, campaignIssued 는 null 이다.
      */
     @GetMapping("/{couponId}/count")
@@ -30,7 +35,8 @@ public class IssuedCouponController {
         Campaign campaign = campaignRepository.findById(couponId).orElse(null);
         return new IssuedCountResponse(couponId, repository.countByCouponId(couponId),
                 campaign == null ? null : campaign.getTotalLimit(),
-                campaign == null ? null : campaign.getIssued());
+                campaign == null ? null : campaign.getIssued(),
+                outbox.countByCouponId(couponId));
     }
 
     /** 회원별 발급 수. 명세 변수 dbMemberCount[u] 이며 불변식 MemberLimit 확인에도 쓴다. */
@@ -55,7 +61,8 @@ public class IssuedCouponController {
     public record IssuedResponse(boolean issued) {
     }
 
-    public record IssuedCountResponse(long couponId, long dbCount, Long dbLimit, Long campaignIssued) {
+    public record IssuedCountResponse(long couponId, long dbCount, Long dbLimit, Long campaignIssued,
+                                      long unpublishedEvents) {
     }
 
     public record MemberCountResponse(long couponId, String memberId, long issued, Integer perMemberLimit) {

@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증), [R06(기간 검증)](#r06-기간-검증), [R07(캠페인 상태 검증)](#r07-캠페인-상태-검증), [R08(응답 유실)](#r08-장애-복구-응답-유실), [R09(메시지 중복 처리)](#r09-메시지-중복-처리)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 열 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증), [R06(기간 검증)](#r06-기간-검증), [R07(캠페인 상태 검증)](#r07-캠페인-상태-검증), [R08(응답 유실)](#r08-장애-복구-응답-유실), [R09(메시지 중복 처리)](#r09-메시지-중복-처리), [R10(이벤트 발행 정합성)](#r10-이벤트-발행-정합성)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 열한 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -324,3 +324,24 @@ R03의 요청 처리에 미확인 목록과 복구 작업을 더한 명세입니
 | `EveryMessageHandled` | `CouponIssuedConsumerKafkaTest`: 오프셋 되감기 |
 
 R01 ~ R08 명세는 자리가 겹친 메시지를 버리는 것으로 둡니다. 구현은 R09를 따라 빈 자리에 넣습니다. 자리 충돌은 Redis가 데이터를 잃은 뒤에만 생기고, 이때도 회원별 한도와 총 한도가 지켜지는 것은 R09가 확인합니다.
+
+## R10 이벤트 발행 정합성
+
+명세: [`spec/R10_EventConsistency.tla`](../spec/R10_EventConsistency.tla), 기준 모델: [`spec/R10_EventConsistency.cfg`](../spec/R10_EventConsistency.cfg)
+
+| R10 명세 | 코드 |
+|---|---|
+| `outbox` | `issued_event_outbox` 테이블(`OutboxEntry`). 쿠폰의 id만 둡니다 |
+| `issuedEvents` | `coupon-issue-confirmed` 토픽, `CouponIssueConfirmedEvent` |
+| `ConsumeAndInsert(c)`, `EventSource = "outbox"` | `IssuedCouponWriter#insert`. 쿠폰, 수량, outbox를 한 트랜잭션에 저장 |
+| `ReadOutbox(r, e)` | `IssuedEventRelay#relayBatch` → `OutboxRepository#lockNext`(SKIP LOCKED) |
+| `SendEvent(r)` | `IssuedEventRelay#sendEvents` |
+| `RemoveSent(r)`, `RemoveAfterAck = TRUE` | `IssuedEventRelay#removeSent` |
+| `SendFail(r)`, `RelayCrash(r)`, `ConsumerCrash(c)` | 모델 전용. 발행 실패, 프로세스 종료 |
+| `AnnounceDirect(c)` | 모델 전용. 잘못된 설계 |
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `EventHasCoupon`, `ConsistentWhenDrained` | `IssuedEventRelayTest`, `scripts/verify-event-consistency.sh` |
+| `CouponHasEvent` | `IssueAtomicityTest`: 롤백되면 outbox에도 남지 않음. `IssuedEventRelayTest`: 발행 실패, 지우기 전 종료 |
+| `EveryCouponAnnounced` | `IssuedEventRelayTest`: 실패한 이벤트가 다음 번에 나감 |

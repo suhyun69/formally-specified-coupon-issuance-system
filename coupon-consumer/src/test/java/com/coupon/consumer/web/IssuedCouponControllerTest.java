@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.coupon.consumer.domain.CampaignRepository;
 import com.coupon.consumer.domain.IssuedCouponRepository;
+import com.coupon.consumer.domain.OutboxRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -24,6 +25,9 @@ class IssuedCouponControllerTest {
 
     @MockitoBean
     CampaignRepository campaignRepository;
+
+    @MockitoBean
+    OutboxRepository outbox;
 
     @Test
     void 요청으로_발급된_쿠폰이_있는지_답한다() throws Exception {

@@ -65,7 +65,7 @@ class IssueAtomicityTest {
     }
 
     @Test
-    @TlaInvariant({"QuantityMatchesCoupons", "IssueAllOrNothing"})
+    @TlaInvariant({"QuantityMatchesCoupons", "IssueAllOrNothing", "CouponHasEvent"})
     void 쿠폰을_넣은_뒤_수량_차감이_실패하면_쿠폰도_남지_않는다() {
         start(1L, 10);
         doAnswer(invocation -> {
@@ -77,7 +77,7 @@ class IssueAtomicityTest {
     }
 
     @Test
-    @TlaInvariant({"QuantityMatchesCoupons", "IssueAllOrNothing"})
+    @TlaInvariant({"QuantityMatchesCoupons", "IssueAllOrNothing", "CouponHasEvent"})
     void 두_문장이_끝난_뒤_커밋_전에_실패해도_둘_다_취소된다() {
         start(2L, 10);
         doAnswer(invocation -> {
@@ -195,6 +195,13 @@ class IssueAtomicityTest {
     private void assertCounts(long coupon, long expected) {
         assertThat(coupons.countByCouponId(coupon)).isEqualTo(expected);
         assertThat(difference(coupon)).isZero();
+        // R10: 릴레이가 없는 테스트이므로 쿠폰마다 outbox 에 이벤트가 하나씩 남아 있어야 한다
+        assertThat(jdbc.queryForObject("""
+                select count(*) from issued_event_outbox o join issued_coupon i on i.id = o.issued_coupon_id
+                where i.coupon_id = ?""", Long.class, coupon)).isEqualTo(expected);
+        assertThat(jdbc.queryForObject("""
+                select count(*) from issued_event_outbox o
+                where not exists (select 1 from issued_coupon i where i.id = o.issued_coupon_id)""", Long.class)).isZero();
     }
 
     private long difference(long coupon) {

@@ -4,7 +4,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * R01 ~ R09 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
+ * R01 ~ R10 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
  * <ul>
  *   <li>각 모듈의 적합성 테스트는 자기 몫의 이름이 실제 코드에 어노테이션으로 붙어 있는지 확인한다.</li>
  *   <li>coupon-common 의 커버리지 테스트는 이 표가 명세의 모든 이름을 빠짐없이 덮는지 확인한다.</li>
@@ -48,7 +48,10 @@ public final class TlaMapping {
             "EndCampaign",
             "ConfirmStop",
             "ReadState",
-            "ReceiveMessage");
+            "ReceiveMessage",
+            "ReadOutbox",
+            "SendEvent",
+            "RemoveSent");
 
     /** 코드로 구현하지 않는 액션과 그 이유. */
     public static final Map<String, String> MODEL_ONLY_ACTIONS = Map.ofEntries(
@@ -66,13 +69,16 @@ public final class TlaMapping {
             Map.entry("CloseCampaign", "R08 의 단순화. 기간 종료, 중지, 자격 변경을 하나로 줄인 것"),
             Map.entry("CheckDuplicateEarly", "R09 의 잘못된 설계(Dedup = checkThenInsert) 전용"),
             Map.entry("RewindOffset", "장애 또는 운영 작업: 오프셋 유실이나 되감기"),
+            Map.entry("AnnounceDirect", "R10 의 잘못된 설계(EventSource = beforeCommit, afterCommit) 전용"),
+            Map.entry("SendFail", "장애: 발급 이벤트의 발행 실패나 ack 유실. outbox 에 남아 다음 번에 다시 보낸다"),
+            Map.entry("RelayCrash", "장애: 릴레이 종료. DB 가 롤백해 outbox 에 그대로 남는다"),
             Map.entry("Tick", "시간의 흐름"),
             Map.entry("CheckPeriodEarly", "R06 의 잘못된 설계(PeriodCheck = beforeReserve) 전용"));
 
     // ---------------------------------------------------------------- 변수
 
     public static final Set<String> COMMON_VARIABLES = Set.of(
-            "topic");
+            "topic", "issuedEvents");
 
     public static final Set<String> MEMBER_API_VARIABLES = Set.of(
             "grade");
@@ -83,7 +89,7 @@ public final class TlaMapping {
 
     public static final Set<String> COUPON_CONSUMER_VARIABLES = Set.of(
             "offset", "redeliveries", "dbCount", "dbSlots", "dbMemberCount", "deadLetters",
-            "campaignState", "stoppedAt");
+            "campaignState", "stoppedAt", "outbox");
 
     public static final Map<String, String> MODEL_ONLY_VARIABLES = Map.ofEntries(
             Map.entry("seenCount", "잘못된 설계(ReadStock/WriteStock) 전용"),
@@ -111,6 +117,10 @@ public final class TlaMapping {
             Map.entry("issuedBefore", "R08 의 검증용 기록. 요청이 도착할 때 이미 발급돼 있었는가"),
             Map.entry("lookupFailed", "R08 의 검증용 기록. DB 확인에 실패했는가"),
             Map.entry("workerPc", "컨슈머의 처리 단계. onMessage 의 실행 위치라 코드 변수가 없다"),
+            Map.entry("workerMsg", "처리 중인 발급 요청. onMessage 의 매개변수다"),
+            Map.entry("relayPc", "릴레이의 진행 단계. IssuedEventRelay 의 실행 위치라 코드 변수가 없다"),
+            Map.entry("relayEvent", "발행 중인 이벤트. IssuedEventRelay 의 지역 변수다"),
+            Map.entry("failures", "장애 횟수. 모델 크기를 제한하기 위한 변수"),
             Map.entry("workerPos", "처리 중인 메시지의 위치. onMessage 의 매개변수다"),
             Map.entry("memory", "R09 의 잘못된 설계(Dedup = memory) 전용"),
             Map.entry("seenOffsets", "R09 의 잘못된 설계(Dedup = offset) 전용"),
@@ -138,7 +148,8 @@ public final class TlaMapping {
             "Limit", "PerMemberLimit", "MaxRedelivery", "IdempotentConsumer", "DbLimitGuard", "DbMemberGuard",
             "DbRequestGuard", "IssueEvents", "Consumers", "SingleTransaction", "RollbackOnReject", "EligibleGrades",
             "OpensAt", "ClosesAt", "Lease", "WaitForLease",
-            "Dedup", "DuplicateBy", "SlotConflict", "CommitAfterProcess");
+            "Dedup", "DuplicateBy", "SlotConflict", "CommitAfterProcess",
+            "Relays", "EventSource", "RemoveAfterAck");
 
     public static final Map<String, String> MODEL_ONLY_CONSTANTS = Map.ofEntries(
             Map.entry("InitialIssued", "모델 검사를 한도 근처에서 시작하기 위한 값. 운영에서는 0"),
@@ -151,6 +162,7 @@ public final class TlaMapping {
             Map.entry("MaxTime", "모델 크기 제한"),
             Map.entry("MaxRequests", "모델 크기 제한. 운영에서는 클라이언트가 몇 번이든 재시도할 수 있다"),
             Map.entry("MaxRedisDataLoss", "장애 주입 범위. 운영에서는 Redis 유실이 몇 번이든 일어날 수 있다고 본다"),
+            Map.entry("MaxFailures", "장애 주입 범위. 활성은 장애가 언젠가 멈춘다고 볼 때 성립한다"),
             Map.entry("MaxMessages", "모델 크기 제한"),
             Map.entry("MaxRewinds", "모델 크기 제한. 운영에서는 몇 번이든 되감을 수 있다"),
             Map.entry("MaxStateChanges", "모델 크기 제한. 운영에서는 몇 번이든 중지하고 재개할 수 있다"));
@@ -173,7 +185,8 @@ public final class TlaMapping {
             "NoOverIssuance", "NoDuplicateIssuance", "IssuedMonotonic", "MemberLimit", "NoDuplicateSlot",
             "OneIssuePerRequest", "QuantityMatchesCoupons", "IssueAllOrNothing", "EveryEventAccountedFor",
             "EndedIsFinal", "DuplicateMeansIssued", "EveryMessageHandled",
-            "RejectedOnlyAtLimit");
+            "RejectedOnlyAtLimit",
+            "EventHasCoupon", "CouponHasEvent", "ConsistentWhenDrained", "EveryCouponAnnounced");
 
     public static final Map<String, String> MODEL_ONLY_INVARIANTS = Map.of(
             "TypeOK", "Java 타입 시스템이 보장한다");

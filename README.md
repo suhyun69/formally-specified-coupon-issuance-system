@@ -5,7 +5,7 @@
 - Spring Boot 4.2.1, Java 25, Gradle 9.9.4 (start.spring.io 기본값)
 - 캠페인: 캠페인 하나에 쿠폰 한 종. 총 한도와 회원별 한도, 발급 대상 등급, 발급 기간을 캠페인마다 정하고, 시작한 뒤에는 바꿀 수 없습니다
 - Redis: 선점 카운터와 (회원, 자리)별 요청 ID, Lua 스크립트로 원자 선점
-- Kafka: 발급 이벤트 (at-least-once)
+- Kafka: 발급 요청(`coupon-issued`)과 발급 이벤트(`coupon-issue-confirmed`). 둘 다 at-least-once
 - DB: 발급 기록과 캠페인별 한도(`campaign`). 한도의 최종 방어선입니다. 로컬에서는 H2를 씁니다
 
 ```
@@ -19,14 +19,16 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
                                                          ▼
                                                  coupon-consumer ── issued_coupon (unique coupon_id, member_id, slot / request_id)
                                                    (ConsumeAndInsert,  + campaign (issued < total_limit 일 때만 +1)
-                                                    CommitOffset)
+                                                    CommitOffset)      + issued_event_outbox (같은 트랜잭션)
+                                                         │
+                                                         └─ Kafka coupon-issue-confirmed ── ReadOutbox / SendEvent / RemoveSent
 ```
 
 | 모듈 | 포트 | 역할 |
 |---|---|---|
 | `member-api` | 8081 | 회원 가입, 회원 여부와 등급 확인 (명세의 `Members`, `grade`) |
 | `coupon-api` | 8080 | 발급 요청, Redis 선점, Kafka 발행 (명세의 `Servers`) |
-| `coupon-consumer` | 8082 | 캠페인 관리, Kafka 소비, DB 저장과 DB 한도 확인 (명세의 `coupon-consumer + DB`) |
+| `coupon-consumer` | 8082 | 캠페인 관리, Kafka 소비, DB 저장과 DB 한도 확인, 발급 이벤트 발행 (명세의 `coupon-consumer + DB`) |
 | `coupon-common` | – | TLA+ 매핑 어노테이션, 이벤트 스키마, 명세 대조 테스트 도구 |
 
 명세와 코드의 대응은 [docs/spec-mapping.md](docs/spec-mapping.md)에 있습니다.
@@ -49,6 +51,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 | R07 캠페인 상태 검증. 일시 중지 및 종료된 캠페인 발급 금지 | [`R07_CampaignState.tla`](spec/R07_CampaignState.tla) | `NoReservationAfterStop`, `IssuedReservedBeforeStop` |
 | R08 장애 복구. 발급 완료 후 응답 유실 시 기존 결과 반환 | [`R08_LostResponse.tla`](spec/R08_LostResponse.tla) | `ExistingResultReturned`, `IssuedNeverDenied` |
 | R09 메시지 중복 처리. Kafka 이벤트 중복 소비에도 중복 발급 방지 | [`R09_DuplicateConsumption.tla`](spec/R09_DuplicateConsumption.tla) | `OneIssuePerRequest`, `QuantityMatchesCoupons`, `RejectedOnlyAtLimit` |
+| R10 이벤트 발행 정합성. 실제 발급 내역과 발급 이벤트의 일치 | [`R10_EventConsistency.tla`](spec/R10_EventConsistency.tla) | `EventHasCoupon`, `CouponHasEvent`, `EveryCouponAnnounced` |
 
 ### R01 총 발급 한도
 
@@ -197,6 +200,21 @@ R08만 실행하려면 `./spec/tlc.sh r08`을 씁니다. 모델마다 몇 초 �
 
 R09만 실행하려면 `./spec/tlc.sh r09`를 씁니다. 모델마다 몇 초 안에 끝납니다.
 
+### R10 이벤트 발행 정합성
+
+| 모델 | 설계 | 결과 |
+|---|---|---|
+| `R10_EventConsistency.cfg` | 안전한 설계. 아웃박스와 릴레이 2대. 발급 이벤트가 언젠가 나가는지도 확인 | 통과 |
+| `R10_EventConsistency_Concurrent.cfg` | 안전한 설계. 컨슈머 2대와 릴레이 2대, 회원별 한도 2장에 요청 3건 | 통과 |
+| `R10_EventConsistency_Request.cfg` | `coupon-api`의 발급 요청을 발급 이벤트로 씀 (R09까지의 구현) | 쿠폰 없는 이벤트 반례 |
+| `R10_EventConsistency_BeforeCommit.cfg` | 저장하기 전에 직접 발행 | 쿠폰 없는 이벤트 반례 |
+| `R10_EventConsistency_AfterCommit.cfg` | 저장한 뒤 직접 발행 | 그 사이에 죽어 이벤트가 영영 나가지 않는 반례 |
+| `R10_EventConsistency_RemoveFirst.cfg` | outbox에서 지우고 나서 발행 | 발행에 실패해 이벤트가 사라지는 반례 |
+
+R10만 실행하려면 `./spec/tlc.sh r10`을 씁니다. 모델마다 몇 초 안에 끝납니다.
+
+`coupon-issued`는 DB에 저장하기 전에 나가는 발급 **요청**입니다. 한도로 거절되거나 다른 자리에 저장될 수 있으므로, 실제로 발급됐는지 알아야 하는 시스템은 `coupon-issue-confirmed`를 읽어야 합니다.
+
 ## 구현이 지키는 규칙
 
 명세가 통과한 근거이므로, 코드를 고칠 때도 지켜야 합니다.
@@ -214,6 +232,7 @@ R09만 실행하려면 `./spec/tlc.sh r09`를 씁니다. 모델마다 몇 초 �
 11. **캠페인 상태는 정해진 시간(`coupon.campaign.state-lease`, 2초) 동안만 믿습니다.** `coupon-api`는 상태를 읽기 전의 Redis 시각부터 유효 시간을 세고, 만료 여부는 선점하는 Lua 스크립트가 확인합니다. 중지·종료는 DB에 저장한 뒤 이 시간과 여유(`stop-margin`)만큼 기다렸다가 응답합니다. 상태를 다시 읽지 못하면 새로 발급하지 않고 503으로 응답합니다.
 12. **`ISSUED`가 아닌 답을 하기 전에 DB에서 같은 요청의 쿠폰을 찾습니다.** 있으면 `ISSUED`로 답합니다. DB를 확인하지 못하면 거절하지 않고 503으로 응답해 재시도하게 합니다. 발급에 성공한 요청은 조회하지 않습니다.
 13. **메시지 중복은 요청 ID로만 판단합니다.** 확인과 저장은 DB 유니크 제약으로 한 번에 하고, 오프셋은 처리한 뒤에 커밋합니다. 자리는 같은데 요청이 다르면 중복이 아니라 Redis가 자리를 잃은 것이므로, 회원의 빈 자리에 발급합니다. 빈 자리가 없을 때만 `REJECTED_BY_MEMBER_LIMIT`로 거절합니다. 그래서 DB의 자리 번호는 메시지나 Redis의 자리 번호와 다를 수 있고, 같은 발급인지는 요청 ID로 비교해야 합니다.
+14. **발급 이벤트는 쿠폰과 같은 트랜잭션에서 outbox에 남기고, Kafka의 ack를 받은 뒤에만 지웁니다.** 이벤트의 내용은 발급 요청이 아니라 저장된 쿠폰에서 만듭니다. 컨슈머가 Kafka로 직접 보내면 롤백되거나 도중에 죽었을 때 발급 내역과 어긋납니다. 같은 이벤트가 두 번 나갈 수 있으므로 받는 쪽은 `eventId`로 중복을 걸러야 합니다.
 
 ## 테스트
 
@@ -298,6 +317,12 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 ./scripts/verify-duplicate-consumption.sh
 ```
 
+발급 이벤트와 실제 발급 내역은 다음 스크립트로 대조합니다. 이미 있는 쿠폰만 대조하려면 `CHECK_ONLY=1 COUPON_ID=...`를 줍니다.
+
+```bash
+./scripts/verify-event-consistency.sh
+```
+
 ## API
 
 | 메서드 | 경로 | 설명 |
@@ -317,7 +342,7 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 | POST | `:8082/api/campaigns/{couponId}/end` | 종료. 되돌릴 수 없습니다. 중지처럼 완전히 멈춘 뒤에 응답합니다. 시작 전이면 409 |
 | POST | `:8080/api/coupons/{couponId}/issue` | `{"userId","requestId"}` 발급 요청. 둘 다 필수이고 `requestId`는 64자까지. 결과는 `ISSUED`, `PUBLISH_PENDING`, `NOT_MEMBER`, `NOT_ELIGIBLE`, `PAUSED`, `ENDED`, `NOT_OPEN`, `CLOSED`, `MEMBER_LIMIT`, `SOLD_OUT`, `FAILED` 중 하나. 없는 캠페인은 404, 시작 전이면 409 |
 | GET | `:8080/api/coupons/{couponId}/reservation` | `limit`, `perMemberLimit`, `redisCount`, `redisSlots`, `redisPending`(발행이 확인되지 않은 선점 수) |
-| GET | `:8082/api/issued-coupons/{couponId}/count` | `dbCount`, `dbLimit`, `campaignIssued` |
+| GET | `:8082/api/issued-coupons/{couponId}/count` | `dbCount`, `dbLimit`, `campaignIssued`, `unpublishedEvents`(아직 발행을 확인하지 못한 발급 이벤트 수) |
 | GET | `:8082/api/issued-coupons/{couponId}/members/{memberId}/count` | 회원별 발급 수. `issued`, `perMemberLimit` |
 
 발급 기간의 시각은 시간대를 포함한 ISO 8601 형식입니다(예: `2026-12-24T09:00:00+09:00`). 1밀리초 단위까지 봅니다.
@@ -343,3 +368,6 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 - Redis가 선점 기록을 잃었는데 쿠폰이 아직 DB에 저장되기 전(Kafka에 있는 동안)이면, 재시도가 거절될 수 있습니다. 쿠폰은 그대로 발급되고, 저장된 뒤 다시 재시도하면 `ISSUED`를 받습니다.
 - 거절할 때마다 `coupon-consumer`의 DB를 한 번 조회하므로, 매진 뒤 요청이 몰리면 그만큼 `coupon-consumer`에 부하가 갑니다.
 - DB에서 거절된 회원(`REJECTED_BY_DB_LIMIT`, `REJECTED_BY_MEMBER_LIMIT`)은 coupon-api에서 `ISSUED` 응답을 받은 상태입니다. 이 사실을 사용자에게 알리는 기능은 아직 없습니다.
+- 발급 이벤트는 저장된 뒤 `coupon.outbox.interval`(200ms)마다 나갑니다. Kafka가 멈추면 그만큼 늦어지고, 그동안 `unpublishedEvents`에 나타납니다.
+- 발급 이벤트의 순서는 보장하지 않습니다. 순서가 필요하면 `issuedAt`을 씁니다.
+- R10을 적용하기 전에 저장된 쿠폰은 outbox에 없어 이벤트가 나가지 않습니다. 필요하면 `issued_coupon`의 id를 `issued_event_outbox`에 넣어 주면 됩니다.

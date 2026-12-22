@@ -22,9 +22,15 @@ spring:
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
     producer:
-      # DLT 발행용
+      # DLT 와 발급 이벤트(R10) 발행용. ack 를 받은 메시지만 발행된 것으로 본다.
+      acks: all
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        max.block.ms: 3000
+        request.timeout.ms: 3000
+        delivery.timeout.ms: 10000
     listener:
       ack-mode: manual_immediate
 
@@ -39,6 +45,13 @@ coupon:
     # 명세의 MaxRedelivery. 처리 실패 시 같은 메시지를 다시 받는 횟수. 다 쓰면 DLT 로 보낸다(발급되지 않음).
     max-redelivery: 5
     redelivery-interval: 1s
+  outbox:
+    # outbox 에 남은 발급 이벤트를 발행하는 주기. 발급된 뒤 이벤트가 나갈 때까지의 지연이 된다.
+    interval: 200ms
+    # 한 번에 보내는 수. 보내는 동안 DB 커넥션 하나를 쓴다.
+    batch-size: 500
+    # 한 묶음의 ack 를 기다리는 시간. 넘으면 outbox 에 남겨 다시 보낸다(중복 가능). delivery.timeout.ms 보다 길게 둔다.
+    ack-timeout: 12s
 
 management:
   endpoints:
