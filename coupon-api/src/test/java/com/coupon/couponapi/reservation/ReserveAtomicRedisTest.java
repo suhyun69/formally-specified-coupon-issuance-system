@@ -2,6 +2,7 @@ package com.coupon.couponapi.reservation;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.coupon.common.campaign.CampaignState;
 import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.member.MemberGrade;
@@ -75,7 +76,7 @@ class ReserveAtomicRedisTest {
     @TlaInvariant({"RedisNoOverReserve", "RedisConsistent"})
     void 회원_10_500명이_동시에_요청해도_정확히_10_000명만_선점한다() throws Exception {
         long coupon = 1L;
-        Campaign campaign = new Campaign(coupon, LIMIT, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(coupon, LIMIT, 1, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         List<String> users = new ArrayList<>();
         for (int i = 1; i <= 10_500; i++) {
             users.add("user-" + i);
@@ -97,7 +98,7 @@ class ReserveAtomicRedisTest {
     @TlaInvariant({"RedisNoOverReserve", "RedisConsistent", "SlotExclusive"})
     void 같은_회원이_동시에_여러_번_요청해도_한_번만_선점한다() throws Exception {
         long coupon = 2L;
-        Campaign campaign = new Campaign(coupon, LIMIT, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(coupon, LIMIT, 1, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         List<String> sameUser = java.util.Collections.nCopies(200, "user-1");
 
         Map<ReserveResult, Long> results = runConcurrently(sameUser, u -> reservations.reserveAtomic(campaign, u, newRequest(), true).result());
@@ -112,7 +113,7 @@ class ReserveAtomicRedisTest {
     @TlaInvariant("RedisConsistent")
     void PublishFailCompensate_는_선점_하나만_되돌리고_두_번_실행해도_한_번만_줄인다() {
         long coupon = 3L;
-        Campaign campaign = new Campaign(coupon, LIMIT, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(coupon, LIMIT, 1, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         assertThat(reservations.reserveAtomic(campaign, "user-1", "r1", true)).isEqualTo(Reservation.ok(1));
         assertThat(reservations.reserveAtomic(campaign, "user-2", newRequest(), true)).isEqualTo(Reservation.ok(1));
 
@@ -130,7 +131,7 @@ class ReserveAtomicRedisTest {
     @TlaInvariant("RedisNoOverReserve")
     void 매진_직전_보상과_선점이_섞여도_한도를_넘지_않는다() throws Exception {
         long coupon = 4L;
-        Campaign campaign = new Campaign(coupon, 3, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(coupon, 3, 1, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         List<Callable<Object>> tasks = new ArrayList<>();
         for (int i = 1; i <= 300; i++) {
             String u = "user-" + i;
@@ -161,7 +162,7 @@ class ReserveAtomicRedisTest {
     @TlaInvariant({"SlotExclusive", "RedisConsistent"})
     void 회원별_한도가_3장이면_동시에_요청해도_서로_다른_자리_3개만_선점한다() throws Exception {
         long coupon = 5L;
-        Campaign campaign = new Campaign(coupon, LIMIT, 3, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(coupon, LIMIT, 3, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         ExecutorService pool = Executors.newFixedThreadPool(64);
         List<Integer> slots = new ArrayList<>();
         try {
@@ -182,7 +183,7 @@ class ReserveAtomicRedisTest {
 
     @Test
     void 보상한_자리는_그_회원이_다시_선점한다() {
-        Campaign campaign = new Campaign(6L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(6L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         assertThat(reservations.reserveAtomic(campaign, "user-1", "r1", true)).isEqualTo(Reservation.ok(1));
         assertThat(reservations.reserveAtomic(campaign, "user-1", "r2", true)).isEqualTo(Reservation.ok(2));
         assertThat(reservations.reserveAtomic(campaign, "user-1", newRequest(), true)).isEqualTo(Reservation.MEMBER_LIMIT);
@@ -194,8 +195,8 @@ class ReserveAtomicRedisTest {
 
     @Test
     void 캠페인마다_총_한도가_따로_적용된다() {
-        Campaign one = new Campaign(7L, 1, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
-        Campaign two = new Campaign(8L, 2, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign one = new Campaign(7L, 1, 1, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
+        Campaign two = new Campaign(8L, 2, 1, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         assertThat(reservations.reserveAtomic(one, "user-1", newRequest(), true).result()).isEqualTo(ReserveResult.OK);
         assertThat(reservations.reserveAtomic(one, "user-2", newRequest(), true).result()).isEqualTo(ReserveResult.SOLD_OUT);
         assertThat(reservations.reserveAtomic(two, "user-1", newRequest(), true).result()).isEqualTo(ReserveResult.OK);
@@ -206,7 +207,7 @@ class ReserveAtomicRedisTest {
     @Test
     @TlaInvariant({"OneReservationPerRequest", "RedisConsistent"})
     void 같은_요청을_동시에_200번_보내도_한_자리만_선점하고_나머지는_그_자리를_재사용한다() throws Exception {
-        Campaign campaign = new Campaign(9L, LIMIT, 3, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(9L, LIMIT, 3, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         List<String> sameUser = java.util.Collections.nCopies(200, "user-1");
 
         Map<ReserveResult, Long> results =
@@ -220,7 +221,7 @@ class ReserveAtomicRedisTest {
     @Test
     @TlaInvariant("OneReservationPerRequest")
     void 한도가_찬_뒤에도_이미_선점한_요청의_재시도는_원래_자리를_돌려받는다() {
-        Campaign campaign = new Campaign(10L, 2, 2, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(10L, 2, 2, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         assertThat(reservations.reserveAtomic(campaign, "user-1", "r1", true)).isEqualTo(Reservation.ok(1));
         assertThat(reservations.reserveAtomic(campaign, "user-1", "r2", true)).isEqualTo(Reservation.ok(2));
 
@@ -233,7 +234,7 @@ class ReserveAtomicRedisTest {
     @Test
     @TlaInvariant({"TopicOnlyReserved", "RedisConsistent"})
     void 재사용된_자리와_다른_요청의_자리는_보상하지_않는다() {
-        Campaign campaign = new Campaign(11L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(11L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         reservations.reserveAtomic(campaign, "user-1", "r1", true);
         assertThat(reservations.publishFailCompensate(11L, "user-1", 1, "r2")).isFalse();
 
@@ -247,7 +248,7 @@ class ReserveAtomicRedisTest {
     @Test
     @TlaInvariant({"NoStrandedReservation", "PendingOnlyReserved"})
     void 선점은_발행이_확인되거나_보상될_때까지_미확인_목록에_남는다() {
-        Campaign campaign = new Campaign(12L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(12L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         reservations.reserveAtomic(campaign, "a:b", "r1", true); // userId 에 구분자가 있어도 된다
         reservations.reserveAtomic(campaign, "user-2", "r1", true);
         assertThat(reservations.redisPendingSize(12L)).isEqualTo(2L);
@@ -265,7 +266,7 @@ class ReserveAtomicRedisTest {
     @Test
     @TlaInvariant({"NoStrandedReservation", "TopicOnlyReserved"})
     void 복구할_선점을_고르면_보상할_수_없게_되고_목록에는_남는다() {
-        Campaign campaign = new Campaign(13L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(13L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         reservations.reserveAtomic(campaign, "a:b", "r1", true);
         assertThat(reservations.claimPending(13L, Duration.ofMinutes(1))).isEmpty(); // 아직 처리 중일 수 있다
 
@@ -278,7 +279,7 @@ class ReserveAtomicRedisTest {
 
     @Test
     void 고르면_시각이_바뀌어_minAge_동안_다시_나오지_않는다() {
-        Campaign campaign = new Campaign(14L, LIMIT, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(14L, LIMIT, 1, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         reservations.reserveAtomic(campaign, "user-1", "r1", true);
         reservations.reserveAtomic(campaign, "user-2", "r1", true);
         redis.opsForZSet().add(CouponReservationRepository.redisPendingKey(14L), "1:user-1", 1000);
@@ -300,7 +301,7 @@ class ReserveAtomicRedisTest {
     @Test
     @TlaInvariant("OnlyEligibleReserved")
     void 자격이_없으면_새_자리를_선점하지_않는다() {
-        Campaign campaign = new Campaign(16L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(16L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
 
         assertThat(reservations.reserveAtomic(campaign, "user-1", "r1", false)).isEqualTo(Reservation.NOT_ELIGIBLE);
         assertThat(reservations.redisCount(16L)).isZero();
@@ -311,7 +312,7 @@ class ReserveAtomicRedisTest {
     @Test
     @TlaInvariant("NoFalseRejection")
     void 자격을_잃어도_앞서_선점한_요청은_그_자리를_재사용한다() {
-        Campaign campaign = new Campaign(17L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        Campaign campaign = new Campaign(17L, LIMIT, 2, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         reservations.reserveAtomic(campaign, "user-1", "r1", true);
 
         assertThat(reservations.reserveAtomic(campaign, "user-1", "r1", false)).isEqualTo(Reservation.replayed(1));
@@ -380,8 +381,42 @@ class ReserveAtomicRedisTest {
         assertThat(reservations.redisPendingSize(20L)).isEqualTo(reservations.redisCount(20L)).isPositive();
     }
 
+    @Test
+    @TlaInvariant("NoReservationAfterStop")
+    void 멈춘_캠페인이나_만료된_상태로는_새_자리를_선점하지_않는다() {
+        long now = redisNow().toEpochMilli();
+        assertThat(reserveIn(21L, CampaignState.PAUSED, now + 60_000, "r1")).isEqualTo(Reservation.PAUSED);
+        assertThat(reserveIn(21L, CampaignState.ENDED, now + 60_000, "r1")).isEqualTo(Reservation.ENDED);
+        assertThat(reserveIn(21L, CampaignState.ACTIVE, now, "r1")).isEqualTo(Reservation.LEASE_EXPIRED);
+        assertThat(reserveIn(21L, CampaignState.PAUSED, now, "r1")).isEqualTo(Reservation.LEASE_EXPIRED); // 재개됐을 수 있다
+        assertThat(reservations.redisCount(21L)).isZero();
+        assertThat(reservations.redisSlotsSize(21L)).isZero();
+        assertThat(reservations.redisPendingSize(21L)).isZero();
+
+        assertThat(reserveIn(21L, CampaignState.ACTIVE, now + 60_000, "r1")).isEqualTo(Reservation.ok(1));
+    }
+
+    @Test
+    @TlaInvariant("NoFalseRejection")
+    void 멈춘_뒤에도_앞서_선점한_요청은_재시도와_복구가_된다() {
+        long later = redisNow().toEpochMilli() + 60_000;
+        reserveIn(22L, CampaignState.ACTIVE, later, "r1");
+
+        assertThat(reserveIn(22L, CampaignState.PAUSED, later, "r1")).isEqualTo(Reservation.replayed(1));
+        assertThat(reserveIn(22L, CampaignState.ENDED, later, "r1")).isEqualTo(Reservation.replayed(1));
+        assertThat(reserveIn(22L, CampaignState.ACTIVE, 0, "r1")).isEqualTo(Reservation.replayed(1));
+        assertThat(reserveIn(22L, CampaignState.ENDED, later, "r2")).isEqualTo(Reservation.ENDED);
+        assertThat(reservations.claimPending(22L, Duration.ZERO))
+                .contains(new CouponIssuedEvent(22L, "user-1", 1, "r1"));
+    }
+
+    private static Reservation reserveIn(long couponId, CampaignState state, long validUntil, String requestId) {
+        return reservations.reserveAtomic(new Campaign(couponId, LIMIT, 100, MemberGrade.ALL, IssuePeriod.ALWAYS,
+                state, validUntil), "user-1", requestId, true);
+    }
+
     private static Campaign during(long couponId, Instant opensAt, Instant closesAt) {
-        return new Campaign(couponId, LIMIT, 100, MemberGrade.ALL, new IssuePeriod(opensAt, closesAt));
+        return new Campaign(couponId, LIMIT, 100, MemberGrade.ALL, new IssuePeriod(opensAt, closesAt), CampaignState.ACTIVE, Long.MAX_VALUE);
     }
 
     private static Instant redisNow() {

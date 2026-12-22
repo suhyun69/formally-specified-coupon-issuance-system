@@ -16,5 +16,11 @@ public enum ReserveResult {
     /** now < OpensAt: 발급 기간 전이고, 같은 요청 ID 로 앞서 선점한 자리도 없음 (R06) */
     NOT_OPEN,
     /** now >= ClosesAt: 발급 기간이 끝났고, 같은 요청 ID 로 앞서 선점한 자리도 없음 (R06) */
-    CLOSED
+    CLOSED,
+    /** 캠페인 상태의 유효 시간이 지나 판정하지 못함. 다시 읽고 다시 시도한다 (R07) */
+    LEASE_EXPIRED,
+    /** 일시 중지된 캠페인이고, 같은 요청 ID 로 앞서 선점한 자리도 없음 (R07) */
+    PAUSED,
+    /** 종료한 캠페인이고, 같은 요청 ID 로 앞서 선점한 자리도 없음 (R07) */
+    ENDED
 }

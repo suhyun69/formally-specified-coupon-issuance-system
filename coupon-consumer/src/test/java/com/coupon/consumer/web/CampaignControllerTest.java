@@ -14,6 +14,7 @@ import com.coupon.common.member.MemberGrade;
 import com.coupon.consumer.campaign.CampaignService;
 import com.coupon.consumer.campaign.CampaignService.CampaignConflictException;
 import com.coupon.consumer.campaign.CampaignService.CampaignNotFoundException;
+import com.coupon.consumer.campaign.CampaignStopper;
 import com.coupon.consumer.domain.Campaign;
 import java.time.Instant;
 import java.util.Set;
@@ -32,6 +33,9 @@ class CampaignControllerTest {
 
     @MockitoBean
     CampaignService service;
+
+    @MockitoBean
+    CampaignStopper stopper;
 
     @Test
     void 캠페인을_만든다() throws Exception {
@@ -80,6 +84,20 @@ class CampaignControllerTest {
             mvc.perform(put("/api/campaigns/3/period").contentType(MediaType.APPLICATION_JSON).content(bad))
                     .andExpect(status().isBadRequest());
         }
+    }
+
+    @Test
+    void 중지와_종료는_완전히_멈춘_뒤에_응답하고_충돌은_409() throws Exception {
+        Campaign campaign = new Campaign(1L, "c", 10, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        when(stopper.pause(1L)).thenReturn(campaign);
+        when(stopper.end(1L)).thenThrow(new CampaignService.CampaignConflictException("x"));
+        when(service.resume(1L)).thenThrow(new CampaignService.CampaignConflictException("x"));
+
+        mvc.perform(post("/api/campaigns/1/pause")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.stateLeaseMs").value(2000))
+                .andExpect(jsonPath("$.state").value(org.hamcrest.Matchers.nullValue())); // 시작 전 캠페인에는 상태가 없다
+        mvc.perform(post("/api/campaigns/1/end")).andExpect(status().isConflict());
+        mvc.perform(post("/api/campaigns/1/resume")).andExpect(status().isConflict());
     }
 
     @Test

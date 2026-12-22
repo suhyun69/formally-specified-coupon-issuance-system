@@ -1,11 +1,14 @@
 package com.coupon.consumer.domain;
 
+import com.coupon.common.campaign.CampaignState;
 import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
 import com.coupon.common.tla.TlaConstant;
 import com.coupon.common.tla.TlaVariable;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.PostLoad;
 import jakarta.persistence.PostPersist;
@@ -23,6 +26,7 @@ import org.springframework.data.domain.Persistable;
  *
  * <p>시작하기 전에만 한도, 대상 등급, 발급 기간을 바꿀 수 있다. 시작한 뒤에는 바뀌지 않으므로 명세가 상수로 둘 수 있고,
  * coupon-api 가 캐시해도 된다.
+ * 상태만은 시작한 뒤에 바뀐다. coupon-api 는 정해진 시간 동안만 캐시한다 (CampaignStopper).
  *
  * <p>명세의 DbLimitGuard = TRUE 도 이 행이 구현한다. 발급 INSERT 와 같은 트랜잭션에서
  * {@code issued < total_limit} 조건으로 issued 를 1 올리고, 조건이 거짓이면(0행 갱신) 롤백한다.
@@ -73,6 +77,17 @@ public class Campaign implements Persistable<Long> {
     @Column(name = "started_at")
     private Instant startedAt;
 
+    /** 명세 R07 의 campaignState. 시작한 캠페인에만 뜻이 있다. 이 열이 생기기 전의 캠페인은 null 이고 ACTIVE 로 본다. */
+    @TlaVariable("campaignState")
+    @Enumerated(EnumType.STRING)
+    @Column(name = "state", length = 20)
+    private CampaignState state;
+
+    /** 명세 R07 의 stoppedAt. 마지막으로 진행을 멈춘 시각. 중지된 캠페인을 종료해도 바뀌지 않는다. */
+    @TlaVariable("stoppedAt")
+    @Column(name = "stopped_at")
+    private Instant stoppedAt;
+
     @Transient
     private boolean isNew = true;
 
@@ -89,6 +104,7 @@ public class Campaign implements Persistable<Long> {
         this.opensAt = period.opensAt();
         this.closesAt = period.closesAt();
         this.issued = 0;
+        this.state = CampaignState.ACTIVE;
     }
 
     @Override
@@ -142,6 +158,14 @@ public class Campaign implements Persistable<Long> {
 
     public long getIssued() {
         return issued;
+    }
+
+    public CampaignState getState() {
+        return state == null ? CampaignState.ACTIVE : state;
+    }
+
+    public Instant getStoppedAt() {
+        return stoppedAt;
     }
 
     public boolean isStarted() {

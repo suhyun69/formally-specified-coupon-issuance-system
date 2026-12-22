@@ -60,23 +60,26 @@ public class CouponReservationRepository {
     }
 
     /**
-     * 명세 ReserveAtomic(s). 같은 요청 ID 확인, 기간 확인, 자격 확인, 회원별 한도 확인, 총 한도 확인, 증가, 미확인 목록 추가를 Lua 스크립트 하나로 원자 실행한다.
+     * 명세 ReserveAtomic(s). 같은 요청 ID 확인, 상태 확인, 기간 확인, 자격 확인, 회원별 한도 확인, 총 한도 확인, 증가, 미확인 목록 추가를 Lua 스크립트 하나로 원자 실행한다.
      * 기간은 Redis 시계로 확인하므로 서버끼리 시계가 달라도 되고, 확인한 뒤 선점하기 전에 종료 시각이 지나는 일이 없다 (R06).
-     * 기간 밖이어도 같은 요청 ID 로 앞서 선점한 자리는 재사용한다.
+     * 캠페인 상태는 유효 시간이 남았을 때만 믿는다. 지났으면 LEASE_EXPIRED 를 돌려주고 아무것도 바꾸지 않는다 (R07).
+     * 기간 밖이거나 멈춘 캠페인이어도 같은 요청 ID 로 앞서 선점한 자리는 재사용한다.
      *
      * @param eligible 자격 판정 결과. false 면 새 자리는 선점하지 않고, 같은 요청 ID 로 앞서 선점한 자리만 재사용한다 (R05)
      */
     @TlaAction("ReserveAtomic")
     @TlaConstant(value = "ReplayByRequestId", modelValue = "TRUE")
     public Reservation reserveAtomic(@TlaConstant(value = "PeriodCheck", modelValue = "atReserve") Campaign campaign,
-                                     String userId, String requestId,
+                                     String userId,
+                                     @TlaConstant(value = "ReplayWhenStopped", modelValue = "TRUE") String requestId,
                                      @TlaConstant(value = "ReplayIneligible", modelValue = "TRUE") boolean eligible) {
         List<?> reply = redis.execute(RESERVE_ATOMIC,
                 List.of(redisSlotsKey(campaign.couponId()), redisCountKey(campaign.couponId()),
                         redisPendingKey(campaign.couponId())),
                 userId, Long.toString(campaign.totalLimit()), Integer.toString(campaign.perMemberLimit()),
                 requestId, eligible ? "1" : "0",
-                epochMillis(campaign.period().opensAt()), epochMillis(campaign.period().closesAt()));
+                epochMillis(campaign.period().opensAt()), epochMillis(campaign.period().closesAt()),
+                Long.toString(campaign.validUntil()), campaign.state().name());
         return Reservation.fromScript(reply);
     }
 

@@ -14,6 +14,9 @@ public record Reservation(ReserveResult result, int slot) {
     public static final Reservation NOT_ELIGIBLE = new Reservation(ReserveResult.NOT_ELIGIBLE, 0);
     public static final Reservation NOT_OPEN = new Reservation(ReserveResult.NOT_OPEN, 0);
     public static final Reservation CLOSED = new Reservation(ReserveResult.CLOSED, 0);
+    public static final Reservation LEASE_EXPIRED = new Reservation(ReserveResult.LEASE_EXPIRED, 0);
+    public static final Reservation PAUSED = new Reservation(ReserveResult.PAUSED, 0);
+    public static final Reservation ENDED = new Reservation(ReserveResult.ENDED, 0);
 
     public static Reservation ok(int slot) {
         return new Reservation(ReserveResult.OK, slot);

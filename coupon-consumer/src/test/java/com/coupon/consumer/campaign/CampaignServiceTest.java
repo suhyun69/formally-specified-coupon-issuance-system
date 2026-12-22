@@ -3,8 +3,10 @@ package com.coupon.consumer.campaign;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.coupon.common.campaign.CampaignState;
 import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
+import com.coupon.common.tla.TlaInvariant;
 import com.coupon.consumer.campaign.CampaignService.CampaignConflictException;
 import com.coupon.consumer.campaign.CampaignService.CampaignNotFoundException;
 import com.coupon.consumer.domain.Campaign;
@@ -69,6 +71,39 @@ class CampaignServiceTest {
                 .isInstanceOf(CampaignConflictException.class);
         assertThat(service.get(4L).getPeriod()).isEqualTo(period);
         assertThatThrownBy(() -> service.changePeriod(404L, period)).isInstanceOf(CampaignNotFoundException.class);
+    }
+
+    @Test
+    @TlaInvariant("EndedIsFinal")
+    void 중지와_재개와_종료() {
+        service.create(5L, "c", 100, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        assertThatThrownBy(() -> service.pause(5L)).isInstanceOf(CampaignConflictException.class); // 시작 전
+        assertThatThrownBy(() -> service.end(5L)).isInstanceOf(CampaignConflictException.class);
+        assertThat(service.start(5L).getState()).isEqualTo(CampaignState.ACTIVE);
+
+        Campaign paused = service.pause(5L);
+        assertThat(paused.getState()).isEqualTo(CampaignState.PAUSED);
+        assertThat(service.pause(5L).getStoppedAt()).isEqualTo(paused.getStoppedAt());
+        assertThat(service.start(5L).getState()).isEqualTo(CampaignState.PAUSED); // start 는 재개가 아니다
+        assertThat(service.resume(5L).getState()).isEqualTo(CampaignState.ACTIVE);
+
+        Instant stoppedAt = service.pause(5L).getStoppedAt();
+        assertThat(stoppedAt).isAfter(paused.getStoppedAt());
+        assertThat(service.end(5L).getStoppedAt()).isEqualTo(stoppedAt); // 멈춰 있었으므로 그대로
+        assertThat(service.end(5L).getState()).isEqualTo(CampaignState.ENDED);
+
+        assertThatThrownBy(() -> service.resume(5L)).isInstanceOf(CampaignConflictException.class);
+        assertThatThrownBy(() -> service.pause(5L)).isInstanceOf(CampaignConflictException.class);
+        assertThat(service.start(5L).getState()).isEqualTo(CampaignState.ENDED);
+        assertThat(service.startedCouponIds()).contains(5L); // 남은 선점을 계속 복구한다
+        assertThatThrownBy(() -> service.pause(404L)).isInstanceOf(CampaignNotFoundException.class);
+    }
+
+    @Test
+    void 진행_중에_바로_종료하면_멈춘_시각이_남는다() {
+        service.create(6L, "c", 100, 1, MemberGrade.ALL, IssuePeriod.ALWAYS);
+        service.start(6L);
+        assertThat(service.end(6L).getStoppedAt()).isNotNull();
     }
 
     @Test

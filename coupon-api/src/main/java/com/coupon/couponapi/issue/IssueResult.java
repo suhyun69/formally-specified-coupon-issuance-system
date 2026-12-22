@@ -18,6 +18,10 @@ public enum IssueResult {
     NOT_OPEN(HttpStatus.CONFLICT),
     /** ReserveAtomic(s): now >= ClosesAt. 발급 기간이 끝남 (R06). */
     CLOSED(HttpStatus.CONFLICT),
+    /** ReserveAtomic(s): 캠페인이 일시 중지됨. 재개하면 받을 수 있다 (R07). */
+    PAUSED(HttpStatus.CONFLICT),
+    /** ReserveAtomic(s): 캠페인이 종료됨 (R07). */
+    ENDED(HttpStatus.CONFLICT),
     /** ReserveAtomic(s): FreeSlots(u) = {}. 회원별 한도만큼 이미 받음(선점함). */
     MEMBER_LIMIT(HttpStatus.CONFLICT),
     /** ReserveAtomic(s): redisCount >= Limit. */

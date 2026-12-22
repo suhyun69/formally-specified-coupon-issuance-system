@@ -1,7 +1,11 @@
 package com.coupon.couponapi.campaign;
 
+import com.coupon.common.campaign.CampaignState;
 import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
+import com.coupon.common.tla.TlaAction;
+import com.coupon.common.tla.TlaConstant;
+import com.coupon.common.tla.TlaVariable;
 import com.coupon.couponapi.config.CouponProperties;
 import java.net.http.HttpClient;
 import java.util.List;
@@ -15,17 +19,25 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 /**
- * 캠페인 한도, 대상 등급, 발급 기간을 원본(coupon-consumer 의 DB)에서 읽는다.
- * 시작한 캠페인만 캐시한다. 시작한 뒤에는 값이 바뀌지 않으므로 캐시가 낡을 수 없고,
- * 시작하기 전의 값은 바뀔 수 있으므로 캐시하지 않는다.
+ * 캠페인 한도, 대상 등급, 발급 기간, 상태를 원본(coupon-consumer 의 DB)에서 읽는다.
+ * 시작한 캠페인만 캐시한다. 시작하기 전의 값은 바뀔 수 있으므로 캐시하지 않는다.
+ *
+ * <p>시작한 뒤에도 상태는 바뀔 수 있다(중지, 재개, 종료). 그래서 캐시한 상태에는 유효 시간이 있고,
+ * 중지·종료는 그 시간이 지난 뒤에 성공으로 응답한다 (명세 R07 의 임대).
  */
 @Component
 public class CampaignClient {
 
     private final RestClient restClient;
-    private final Map<Long, Campaign> started = new ConcurrentHashMap<>();
+    private final RedisClock clock;
+    /** 명세의 lease[s]. 시작한 캠페인만 넣는다. */
+    @TlaVariable("lease")
+    @TlaConstant(value = "StateCheck", modelValue = "lease")
+    private final Map<Long, Campaign> leases = new ConcurrentHashMap<>();
+    private final Map<Long, Object> renewLocks = new ConcurrentHashMap<>();
 
-    public CampaignClient(CouponProperties properties) {
+    public CampaignClient(CouponProperties properties, RedisClock clock) {
+        this.clock = clock;
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(properties.campaignApi().timeout())
                 .build();
@@ -38,24 +50,42 @@ public class CampaignClient {
     }
 
     /**
-     * 진행 중인 캠페인을 돌려준다.
+     * 시작한 캠페인을 돌려준다. 중지됐거나 종료한 캠페인도 돌려준다. 앞서 선점한 요청의 재시도는 받아야 하기 때문이다.
+     * 상태의 유효 시간이 지났을 수 있다. 그때는 reserveAtomic 이 LEASE_EXPIRED 로 알려 주므로 {@link #renew} 를 부른다.
      *
      * @throws CampaignNotFoundException       없는 캠페인
      * @throws CampaignNotStartedException     아직 시작하지 않은 캠페인
      * @throws CampaignApiUnavailableException 캠페인 정보를 읽을 수 없음. 선점 전이므로 초과 발급과 무관하다
      */
     public Campaign getStarted(long couponId) {
-        Campaign cached = started.get(couponId);
-        if (cached != null) {
-            return cached;
+        Campaign cached = leases.get(couponId);
+        return cached != null ? cached : read(couponId);
+    }
+
+    /**
+     * 유효 시간이 지난 캠페인을 다시 읽는다. 동시에 만료를 만난 요청들은 한 번만 읽고 결과를 나눠 쓴다.
+     *
+     * @throws CampaignApiUnavailableException 다시 읽을 수 없음. 중지됐는지 알 수 없으므로 새로 발급하지 않는다
+     */
+    public Campaign renew(Campaign expired) {
+        synchronized (renewLocks.computeIfAbsent(expired.couponId(), id -> new Object())) {
+            Campaign current = leases.get(expired.couponId());
+            return current != null && current != expired ? current : read(expired.couponId());
         }
+    }
+
+    /** 명세 ReceiveState(s). 유효 시간은 반드시 읽기 전의 시각부터 센다. 응답이 늦어도 그만큼 늘어나지 않는다. */
+    @TlaAction("ReceiveState")
+    @TlaConstant(value = "LeaseFromReadStart", modelValue = "TRUE")
+    private Campaign read(long couponId) {
+        long readFrom = clock.nowMillis();
         CampaignResponse response = fetch(couponId);
         if (!response.started()) {
             throw new CampaignNotStartedException(couponId);
         }
         Campaign campaign = new Campaign(couponId, response.totalLimit(), response.perMemberLimit(),
-                response.eligibleGrades(), response.period());
-        started.put(couponId, campaign);
+                response.eligibleGrades(), response.period(), response.state(), readFrom + response.stateLeaseMs());
+        leases.put(couponId, campaign);
         return campaign;
     }
 
@@ -79,9 +109,10 @@ public class CampaignClient {
                     .uri("/api/campaigns/{couponId}", couponId)
                     .retrieve()
                     .body(CampaignResponse.class);
-            // 대상 등급이나 기간이 없는 응답(옛 버전의 coupon-consumer)을 "제한 없음"으로 보면 받으면 안 되는 요청을 받을 수 있다.
+            // 대상 등급, 기간, 상태가 없는 응답(옛 버전의 coupon-consumer)을 "제한 없음"으로 보면 받으면 안 되는 요청을 받을 수 있다.
             if (response == null || response.eligibleGrades() == null || response.eligibleGrades().isEmpty()
-                    || response.period() == null) {
+                    || response.period() == null || response.stateLeaseMs() <= 0
+                    || (response.started() && response.state() == null)) {
                 throw new CampaignApiUnavailableException(null);
             }
             return response;
@@ -93,7 +124,8 @@ public class CampaignClient {
     }
 
     public record CampaignResponse(long couponId, long totalLimit, int perMemberLimit,
-                                   Set<MemberGrade> eligibleGrades, IssuePeriod period, boolean started) {
+                                   Set<MemberGrade> eligibleGrades, IssuePeriod period, boolean started,
+                                   CampaignState state, @TlaConstant("Lease") long stateLeaseMs) {
     }
 
     public static class CampaignNotFoundException extends RuntimeException {

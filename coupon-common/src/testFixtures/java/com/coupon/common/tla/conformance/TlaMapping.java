@@ -4,7 +4,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * R01 ~ R06 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
+ * R01 ~ R07 명세의 모든 이름이 어느 모듈에서 구현되는지, 혹은 왜 코드에 없는지를 한곳에 적은 대응표.
  * <ul>
  *   <li>각 모듈의 적합성 테스트는 자기 몫의 이름이 실제 코드에 어노테이션으로 붙어 있는지 확인한다.</li>
  *   <li>coupon-common 의 커버리지 테스트는 이 표가 명세의 모든 이름을 빠짐없이 덮는지 확인한다.</li>
@@ -30,7 +30,9 @@ public final class TlaMapping {
             "SettleReservation",
             "ClaimPending",
             "RepublishPending",
-            "SettlePending");
+            "SettlePending",
+            "BeginRenew",
+            "ReceiveState");
 
     public static final Set<String> COUPON_CONSUMER_ACTIONS = Set.of(
             "ConsumeAndInsert",
@@ -38,7 +40,12 @@ public final class TlaMapping {
             "TakeQuantity",
             "CommitIssue",
             "DeadLetter",
-            "CommitOffset");
+            "CommitOffset",
+            "PauseCampaign",
+            "ResumeCampaign",
+            "EndCampaign",
+            "ConfirmStop",
+            "ReadState");
 
     /** 코드로 구현하지 않는 액션과 그 이유. */
     public static final Map<String, String> MODEL_ONLY_ACTIONS = Map.ofEntries(
@@ -65,10 +72,11 @@ public final class TlaMapping {
 
     public static final Set<String> COUPON_API_VARIABLES = Set.of(
             "pc", "req", "reqId", "reqSlot", "replaying", "publishAttempts", "redisCount", "redisSlots",
-            "redisPending", "recMsg", "eligible");
+            "redisPending", "recMsg", "eligible", "lease");
 
     public static final Set<String> COUPON_CONSUMER_VARIABLES = Set.of(
-            "offset", "redeliveries", "dbCount", "dbSlots", "dbMemberCount", "deadLetters");
+            "offset", "redeliveries", "dbCount", "dbSlots", "dbMemberCount", "deadLetters",
+            "campaignState", "stoppedAt");
 
     public static final Map<String, String> MODEL_ONLY_VARIABLES = Map.ofEntries(
             Map.entry("seenCount", "잘못된 설계(ReadStock/WriteStock) 전용"),
@@ -85,6 +93,12 @@ public final class TlaMapping {
             Map.entry("falseRejection", "R05 의 검증용 기록. 쿠폰이 발급될 요청을 거절한 적이 있는가"),
             Map.entry("now", "Redis 시계. reserve_atomic.lua 가 TIME 으로 읽는다"),
             Map.entry("reservedAt", "R06 의 검증용 기록. 새 자리를 선점한 요청과 그 시각"),
+            Map.entry("stopConfirmed", "중지·종료가 성공으로 응답했는가. 클라이언트가 아는 사실이라 코드 변수가 없다"),
+            Map.entry("readFrom", "상태를 읽기 전의 시각. CampaignClient 의 지역 변수다"),
+            Map.entry("answer", "아직 도착하지 않은 HTTP 응답"),
+            Map.entry("reservedOpen", "R07 의 검증용 기록. 멈췄다고 응답하기 전에 선점한 요청"),
+            Map.entry("reservedStopped", "R07 의 검증용 기록. 멈췄다고 응답한 뒤에 선점한 적이 있는가"),
+            Map.entry("stateChanges", "상태가 바뀐 횟수. 모델 크기를 제한하기 위한 변수"),
             Map.entry("gradeChanges", "등급이 바뀐 횟수. 모델 크기를 제한하기 위한 변수"));
 
     // ---------------------------------------------------------------- 상수
@@ -97,24 +111,26 @@ public final class TlaMapping {
             "CompensateOnAmbiguousFailure", "ReplayByRequestId", "CompensateReplayed",
             "Reconcilers", "RecoverPending", "MarkOnClaim", "SettleAfterAck",
             "EligibleGrades", "EligibilityCheck", "ReplayIneligible",
-            "OpensAt", "ClosesAt", "PeriodCheck", "ReplayOutsidePeriod");
+            "OpensAt", "ClosesAt", "PeriodCheck", "ReplayOutsidePeriod",
+            "Lease", "StateCheck", "LeaseFromReadStart", "ReplayWhenStopped");
 
     public static final Set<String> COUPON_CONSUMER_CONSTANTS = Set.of(
             "Limit", "PerMemberLimit", "MaxRedelivery", "IdempotentConsumer", "DbLimitGuard", "DbMemberGuard",
             "DbRequestGuard", "IssueEvents", "Consumers", "SingleTransaction", "RollbackOnReject", "EligibleGrades",
-            "OpensAt", "ClosesAt");
+            "OpensAt", "ClosesAt", "Lease", "WaitForLease");
 
-    public static final Map<String, String> MODEL_ONLY_CONSTANTS = Map.of(
-            "InitialIssued", "모델 검사를 한도 근처에서 시작하기 위한 값. 운영에서는 0",
-            "NoUser", "'처리 중인 사용자 없음'. Java 에서는 null",
-            "NoRequest", "'처리 중인 요청 없음'. Java 에서는 null",
-            "NoEvent", "'처리 중인 이벤트 없음'",
-            "NoMessage", "'복구 중인 선점 없음'. Java 에서는 Optional.empty()",
-            "NoGrade", "'회원이 아님'. Java 에서는 Optional.empty()",
-            "MaxGradeChanges", "모델 크기 제한. 운영에서는 등급이 몇 번이든 바뀔 수 있다",
-            "MaxTime", "모델 크기 제한",
-            "MaxRequests", "모델 크기 제한. 운영에서는 클라이언트가 몇 번이든 재시도할 수 있다",
-            "MaxRedisDataLoss", "장애 주입 범위. 운영에서는 Redis 유실이 몇 번이든 일어날 수 있다고 본다");
+    public static final Map<String, String> MODEL_ONLY_CONSTANTS = Map.ofEntries(
+            Map.entry("InitialIssued", "모델 검사를 한도 근처에서 시작하기 위한 값. 운영에서는 0"),
+            Map.entry("NoUser", "'처리 중인 사용자 없음'. Java 에서는 null"),
+            Map.entry("NoRequest", "'처리 중인 요청 없음'. Java 에서는 null"),
+            Map.entry("NoEvent", "'처리 중인 이벤트 없음'"),
+            Map.entry("NoMessage", "'복구 중인 선점 없음'. Java 에서는 Optional.empty()"),
+            Map.entry("NoGrade", "'회원이 아님'. Java 에서는 Optional.empty()"),
+            Map.entry("MaxGradeChanges", "모델 크기 제한. 운영에서는 등급이 몇 번이든 바뀔 수 있다"),
+            Map.entry("MaxTime", "모델 크기 제한"),
+            Map.entry("MaxRequests", "모델 크기 제한. 운영에서는 클라이언트가 몇 번이든 재시도할 수 있다"),
+            Map.entry("MaxRedisDataLoss", "장애 주입 범위. 운영에서는 Redis 유실이 몇 번이든 일어날 수 있다고 본다"),
+            Map.entry("MaxStateChanges", "모델 크기 제한. 운영에서는 몇 번이든 중지하고 재개할 수 있다"));
 
     // ---------------------------------------------------------------- 불변식 / 성질
 
@@ -126,11 +142,13 @@ public final class TlaMapping {
             "OnlyMembersIssued", "SlotExclusive", "OneReservationPerRequest",
             "NoStrandedReservation", "PendingOnlyReserved", "ReservationsSettle",
             "OnlyEligibleIssued", "OnlyEligibleReserved", "NoFalseRejection",
-            "NewReservationInPeriod", "IssuedReservedInPeriod");
+            "NewReservationInPeriod", "IssuedReservedInPeriod",
+            "NoReservationAfterStop", "IssuedReservedBeforeStop");
 
     public static final Set<String> COUPON_CONSUMER_INVARIANTS = Set.of(
             "NoOverIssuance", "NoDuplicateIssuance", "IssuedMonotonic", "MemberLimit", "NoDuplicateSlot",
-            "OneIssuePerRequest", "QuantityMatchesCoupons", "IssueAllOrNothing", "EveryEventAccountedFor");
+            "OneIssuePerRequest", "QuantityMatchesCoupons", "IssueAllOrNothing", "EveryEventAccountedFor",
+            "EndedIsFinal");
 
     public static final Map<String, String> MODEL_ONLY_INVARIANTS = Map.of(
             "TypeOK", "Java 타입 시스템이 보장한다");

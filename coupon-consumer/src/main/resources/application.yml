@@ -29,6 +29,12 @@ spring:
       ack-mode: manual_immediate
 
 coupon:
+  campaign:
+    # 명세 R07 의 Lease. coupon-api 가 읽은 캠페인 상태를 믿는 시간.
+    # 길면 중지·종료 응답이 그만큼 늦고, 짧으면 coupon-api 가 캠페인을 더 자주 조회한다.
+    state-lease: 2s
+    # 중지·종료가 state-lease 에 더해 기다리는 시간. 서버와 Redis 의 시계 빠르기 차이를 덮는다.
+    stop-margin: 200ms
   consumer:
     # 명세의 MaxRedelivery. 처리 실패 시 같은 메시지를 다시 받는 횟수. 다 쓰면 DLT 로 보낸다(발급되지 않음).
     max-redelivery: 5

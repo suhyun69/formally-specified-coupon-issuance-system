@@ -13,6 +13,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.coupon.common.campaign.CampaignState;
 import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.event.CouponIssuedEvent;
 import com.coupon.common.member.MemberGrade;
@@ -41,7 +42,7 @@ class CouponIssueServiceTest {
     private static final String U = "u1";
     private static final String REQUEST = "r1";
     private static final int SLOT = 2;
-    private static final Campaign CAMPAIGN = new Campaign(COUPON, 10_000, 2, MemberGrade.ALL, IssuePeriod.ALWAYS);
+    private static final Campaign CAMPAIGN = new Campaign(COUPON, 10_000, 2, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
     private static final int MAX_PUBLISH_ATTEMPTS = 3;
 
     private CampaignClient campaignClient;
@@ -79,6 +80,22 @@ class CouponIssueServiceTest {
     }
 
     @Test
+    @TlaInvariant("NoReservationAfterStop")
+    void 상태가_만료되면_다시_읽은_상태로_선점하고_계속_만료되면_발급하지_않는다() {
+        Campaign renewed = new Campaign(COUPON, 10_000, 2, MemberGrade.ALL, IssuePeriod.ALWAYS, CampaignState.PAUSED, 1L);
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.LEASE_EXPIRED);
+        when(campaignClient.renew(CAMPAIGN)).thenReturn(renewed);
+        when(reservations.reserveAtomic(renewed, U, REQUEST, true)).thenReturn(Reservation.PAUSED);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.PAUSED);
+
+        when(campaignClient.renew(any())).thenReturn(renewed);
+        when(reservations.reserveAtomic(renewed, U, REQUEST, true)).thenReturn(Reservation.LEASE_EXPIRED);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.issue(COUPON, U, REQUEST))
+                .isInstanceOf(CampaignClient.CampaignApiUnavailableException.class);
+        verify(publisher, never()).publish(any());
+    }
+
+    @Test
     @TlaInvariant("OnlyMembersIssued")
     void CheckMember_에서_거절되면_선점도_발행도_하지_않는다() {
         when(memberClient.checkMember(U)).thenReturn(Optional.empty());
@@ -91,7 +108,7 @@ class CouponIssueServiceTest {
     @Test
     @TlaInvariant({"OnlyEligibleIssued", "OnlyEligibleReserved"})
     void 대상_등급이_아니면_자격_없음으로_선점을_요청하고_발행하지_않는다() {
-        Campaign vipOnly = new Campaign(COUPON, 10_000, 2, Set.of(MemberGrade.VIP), IssuePeriod.ALWAYS);
+        Campaign vipOnly = new Campaign(COUPON, 10_000, 2, Set.of(MemberGrade.VIP), IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         when(campaignClient.getStarted(COUPON)).thenReturn(vipOnly);
         when(reservations.reserveAtomic(vipOnly, U, REQUEST, false)).thenReturn(Reservation.NOT_ELIGIBLE);
 
@@ -108,7 +125,7 @@ class CouponIssueServiceTest {
     @Test
     @TlaInvariant("NoFalseRejection")
     void 선점한_뒤_등급이_바뀐_요청의_재시도는_거절하지_않는다() {
-        Campaign vipOnly = new Campaign(COUPON, 10_000, 2, Set.of(MemberGrade.VIP), IssuePeriod.ALWAYS);
+        Campaign vipOnly = new Campaign(COUPON, 10_000, 2, Set.of(MemberGrade.VIP), IssuePeriod.ALWAYS, CampaignState.ACTIVE, Long.MAX_VALUE);
         when(campaignClient.getStarted(COUPON)).thenReturn(vipOnly);
         when(reservations.reserveAtomic(vipOnly, U, REQUEST, false)).thenReturn(Reservation.replayed(SLOT));
         when(publisher.publish(any())).thenReturn(PublishOutcome.ACKED);
@@ -117,7 +134,7 @@ class CouponIssueServiceTest {
     }
 
     @Test
-    @TlaInvariant({"IssuedOnlyIfReserved", "TopicOnlyReserved", "IssuedReservedInPeriod"})
+    @TlaInvariant({"IssuedOnlyIfReserved", "TopicOnlyReserved", "IssuedReservedInPeriod", "IssuedReservedBeforeStop"})
     void 선점에_실패하면_발행하지_않는다() {
         when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.SOLD_OUT);
         assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.SOLD_OUT);
@@ -127,6 +144,12 @@ class CouponIssueServiceTest {
 
         when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.CLOSED);
         assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.CLOSED);
+
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.PAUSED);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.PAUSED);
+
+        when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.ENDED);
+        assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.ENDED);
 
         when(reservations.reserveAtomic(CAMPAIGN, U, REQUEST, true)).thenReturn(Reservation.MEMBER_LIMIT);
         assertThat(service.issue(COUPON, U, REQUEST)).isEqualTo(IssueResult.MEMBER_LIMIT);

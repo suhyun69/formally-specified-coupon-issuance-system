@@ -58,4 +58,25 @@ public interface CampaignRepository extends JpaRepository<Campaign, Long> {
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("update Campaign c set c.startedAt = :now where c.couponId = :couponId and c.startedAt is null")
     int startIfNotStarted(@Param("couponId") long couponId, @Param("now") Instant now);
+
+    /** 진행 중인 캠페인만 중지한다. @return 0 이면 캠페인이 없거나, 시작 전이거나, 이미 멈춤 */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Campaign c set c.state = com.coupon.common.campaign.CampaignState.PAUSED, c.stoppedAt = :now "
+            + "where c.couponId = :couponId and c.startedAt is not null "
+            + "and (c.state is null or c.state = com.coupon.common.campaign.CampaignState.ACTIVE)")
+    int pauseIfActive(@Param("couponId") long couponId, @Param("now") Instant now);
+
+    /** 중지된 캠페인만 재개한다. 종료한 캠페인은 재개하지 않는다. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Campaign c set c.state = com.coupon.common.campaign.CampaignState.ACTIVE "
+            + "where c.couponId = :couponId and c.state = com.coupon.common.campaign.CampaignState.PAUSED")
+    int resumeIfPaused(@Param("couponId") long couponId);
+
+    /** 시작한 캠페인을 종료한다. 이미 중지돼 있었으면 멈춘 시각은 그대로 둔다. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Campaign c set c.stoppedAt = case when c.state = com.coupon.common.campaign.CampaignState.PAUSED "
+            + "then c.stoppedAt else :now end, c.state = com.coupon.common.campaign.CampaignState.ENDED "
+            + "where c.couponId = :couponId and c.startedAt is not null "
+            + "and (c.state is null or c.state <> com.coupon.common.campaign.CampaignState.ENDED)")
+    int endIfNotEnded(@Param("couponId") long couponId, @Param("now") Instant now);
 }

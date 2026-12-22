@@ -1,7 +1,9 @@
 package com.coupon.consumer.campaign;
 
+import com.coupon.common.campaign.CampaignState;
 import com.coupon.common.campaign.IssuePeriod;
 import com.coupon.common.member.MemberGrade;
+import com.coupon.common.tla.TlaAction;
 import com.coupon.consumer.domain.Campaign;
 import com.coupon.consumer.domain.CampaignRepository;
 import java.time.Instant;
@@ -73,6 +75,49 @@ public class CampaignService {
     public Campaign start(long couponId) {
         repository.startIfNotStarted(couponId, Instant.now());
         return get(couponId);
+    }
+
+    /**
+     * 명세 PauseCampaign. 이미 중지돼 있으면 아무것도 바꾸지 않는다.
+     * 돌아온 뒤에도 coupon-api 가 잠시 더 발급할 수 있으므로, 완전히 멈추려면 {@link CampaignStopper} 를 쓴다.
+     */
+    @TlaAction("PauseCampaign")
+    @Transactional
+    public Campaign pause(long couponId) {
+        repository.pauseIfActive(couponId, Instant.now());
+        Campaign campaign = getStarted(couponId);
+        if (campaign.getState() == CampaignState.ENDED) {
+            throw new CampaignConflictException("종료한 캠페인은 중지할 수 없습니다: " + couponId);
+        }
+        return campaign;
+    }
+
+    /** 명세 ResumeCampaign. 이미 진행 중이면 아무것도 바꾸지 않는다. */
+    @TlaAction("ResumeCampaign")
+    @Transactional
+    public Campaign resume(long couponId) {
+        repository.resumeIfPaused(couponId);
+        Campaign campaign = getStarted(couponId);
+        if (campaign.getState() == CampaignState.ENDED) {
+            throw new CampaignConflictException("종료한 캠페인은 재개할 수 없습니다: " + couponId);
+        }
+        return campaign;
+    }
+
+    /** 명세 EndCampaign. 되돌릴 수 없다. {@link #pause} 와 같이 완전히 멈추려면 {@link CampaignStopper} 를 쓴다. */
+    @TlaAction("EndCampaign")
+    @Transactional
+    public Campaign end(long couponId) {
+        repository.endIfNotEnded(couponId, Instant.now());
+        return getStarted(couponId);
+    }
+
+    private Campaign getStarted(long couponId) {
+        Campaign campaign = get(couponId);
+        if (!campaign.isStarted()) {
+            throw new CampaignConflictException("아직 시작하지 않은 캠페인입니다: " + couponId);
+        }
+        return campaign;
     }
 
     public static class CampaignNotFoundException extends RuntimeException {

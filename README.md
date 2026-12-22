@@ -46,6 +46,7 @@ client ──POST /api/coupons/{id}/issue──▶ coupon-api ──GET membersh
 | R04.5 선점 복구. Redis에만 남은 선점은 재시도가 없어도 언젠가 쿠폰이 됨 | [`R04_5_ReservationRecovery.tla`](spec/R04_5_ReservationRecovery.tla) | `NoStrandedReservation`, `ReservationsSettle` |
 | R05 발급 자격 검증. 대상이 아닌 회원에게 발급 금지 | [`R05_Eligibility.tla`](spec/R05_Eligibility.tla) | `OnlyEligibleIssued`, `NoFalseRejection` |
 | R06 기간 검증. 발급 기간 외 신규 발급 금지 | [`R06_IssuePeriod.tla`](spec/R06_IssuePeriod.tla) | `NewReservationInPeriod`, `IssuedReservedInPeriod` |
+| R07 캠페인 상태 검증. 일시 중지 및 종료된 캠페인 발급 금지 | [`R07_CampaignState.tla`](spec/R07_CampaignState.tla) | `NoReservationAfterStop`, `IssuedReservedBeforeStop` |
 
 ### R01 총 발급 한도
 
@@ -147,6 +148,23 @@ R06만 실행하려면 `./spec/tlc.sh r06`을 씁니다. 모델마다 몇 초 �
 
 "신규 발급"은 새 자리를 선점하는 것입니다. 기간 안에 선점한 요청은 재시도, 장애 복구, DB 저장이 종료 시각을 넘겨도 끝까지 발급합니다. 시작 시각은 기간에 들어가고 종료 시각은 들어가지 않습니다.
 
+### R07 캠페인 상태 검증
+
+| 모델 | 설계 | 결과 |
+|---|---|---|
+| `R07_CampaignState.cfg` | 안전한 설계. 서버 2대, 중지·재개·종료가 아무 때나 일어남 | 통과 |
+| `R07_CampaignState_Concurrent.cfg` | 안전한 설계. 서버 3대가 서로 다른 때에 읽은 상태를 들고 있음 | 통과 |
+| `R07_CampaignState_RedisDataLoss.cfg` | 안전한 설계 + Redis 데이터 유실 장애 | 통과 |
+| `R07_CampaignState_CachedState.cfg` | 시작한 캠페인을 계속 캐시 (R06까지의 설계) | 중지한 뒤 발급되는 반례 |
+| `R07_CampaignState_ReadOnce.cfg` | 요청마다 상태를 읽지만 유효 시간이 없음 | 읽은 뒤 멈췄다 깨어난 서버가 발급하는 반례 |
+| `R07_CampaignState_LeaseAfterRead.cfg` | 유효 시간을 응답받은 때부터 셈 | 늦게 도착한 응답으로 발급하는 반례 |
+| `R07_CampaignState_NoWait.cfg` | 유효 시간이 지나기 전에 중지 성공으로 응답 | 중지 응답 뒤 발급되는 반례 |
+| `R07_CampaignState_RejectReplay.cfg` | 멈췄으면 앞선 선점을 보지 않고 거절 | 쿠폰이 발급될 요청을 거절하는 반례 |
+
+R07만 실행하려면 `./spec/tlc.sh r07`을 씁니다. 안전한 모델은 하나에 1분 안팎 걸립니다.
+
+보장하는 것은 "중지·종료 요청이 성공으로 응답한 뒤에는 새 자리가 선점되지 않는다"입니다. 그 전에 선점한 요청은 재시도, 장애 복구, DB 저장까지 끝까지 발급합니다. 중지는 재개할 수 있고 종료는 되돌릴 수 없습니다.
+
 ## 구현이 지키는 규칙
 
 명세가 통과한 근거이므로, 코드를 고칠 때도 지켜야 합니다.
@@ -161,6 +179,7 @@ R06만 실행하려면 `./spec/tlc.sh r06`을 씁니다. 모델마다 몇 초 �
 8. **선점은 발행이 확인될 때까지 미확인 목록에 둡니다.** 선점과 목록 추가는 같은 Lua 스크립트에서 하고, 브로커 ack를 받은 뒤에만 뺍니다. 복구 작업(`PendingReservationReconciler`)은 목록에 오래 남은 선점을 같은 요청 ID로 다시 발행하며, 실패해도 선점을 되돌리지 않습니다.
 9. **새 자리는 대상 등급인 요청만 선점합니다.** 등급은 캐시하지 않고 요청마다 `member-api`에서 읽으며, 읽지 못하면 선점하지 않고 5xx로 응답합니다. 대상이 아닌 요청은 `reserve_atomic.lua`가 같은 요청 ID의 선점이 없는지 확인한 뒤에 거절합니다. 이 확인보다 먼저 거절하면, 대상일 때 발급받고 재시도한 회원에게 "대상이 아님"이라고 잘못 답합니다.
 10. **발급 기간은 선점하는 Lua 스크립트 안에서 Redis 시계로 확인합니다.** `coupon-api`가 자기 시계로 미리 확인하면 서버마다 판정이 다를 수 있고, 확인한 뒤 선점하기 전에 종료 시각이 지날 수 있습니다. 자격과 마찬가지로 같은 요청 ID의 선점이 없는지 확인한 뒤에 거절합니다.
+11. **캠페인 상태는 정해진 시간(`coupon.campaign.state-lease`, 2초) 동안만 믿습니다.** `coupon-api`는 상태를 읽기 전의 Redis 시각부터 유효 시간을 세고, 만료 여부는 선점하는 Lua 스크립트가 확인합니다. 중지·종료는 DB에 저장한 뒤 이 시간과 여유(`stop-margin`)만큼 기다렸다가 응답합니다. 상태를 다시 읽지 못하면 새로 발급하지 않고 503으로 응답합니다.
 
 ## 테스트
 
@@ -227,6 +246,12 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 ./scripts/verify-issue-period.sh
 ```
 
+캠페인 상태는 계속 요청하면서 중지, 재개, 종료하는 스크립트로 확인합니다. `coupon-api`를 여러 대 띄웠으면 `COUPON_APIS`에 모두 적습니다.
+
+```bash
+./scripts/verify-campaign-state.sh
+```
+
 ## API
 
 | 메서드 | 경로 | 설명 |
@@ -241,7 +266,10 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 | PUT | `:8082/api/campaigns/{couponId}/period` | `{"opensAt","closesAt"}` 발급 기간 변경. 시작했으면 409 |
 | GET | `:8082/api/campaigns/started` | 시작한 캠페인의 쿠폰 id 목록. 복구 작업이 씁니다 |
 | POST | `:8082/api/campaigns/{couponId}/start` | 캠페인 시작. 설정을 고정하고 요청을 받기 시작합니다. 발급은 발급 기간 안에만 됩니다 |
-| POST | `:8080/api/coupons/{couponId}/issue` | `{"userId","requestId"}` 발급 요청. 둘 다 필수이고 `requestId`는 64자까지. 결과는 `ISSUED`, `PUBLISH_PENDING`, `NOT_MEMBER`, `NOT_ELIGIBLE`, `NOT_OPEN`, `CLOSED`, `MEMBER_LIMIT`, `SOLD_OUT`, `FAILED` 중 하나. 없는 캠페인은 404, 시작 전이면 409 |
+| POST | `:8082/api/campaigns/{couponId}/pause` | 일시 중지. 새 발급이 완전히 멈춘 뒤에 응답하므로 약 2.2초 걸립니다. 시작 전이거나 종료했으면 409 |
+| POST | `:8082/api/campaigns/{couponId}/resume` | 재개. 길어야 2초 뒤에 반영됩니다. 시작 전이거나 종료했으면 409 |
+| POST | `:8082/api/campaigns/{couponId}/end` | 종료. 되돌릴 수 없습니다. 중지처럼 완전히 멈춘 뒤에 응답합니다. 시작 전이면 409 |
+| POST | `:8080/api/coupons/{couponId}/issue` | `{"userId","requestId"}` 발급 요청. 둘 다 필수이고 `requestId`는 64자까지. 결과는 `ISSUED`, `PUBLISH_PENDING`, `NOT_MEMBER`, `NOT_ELIGIBLE`, `PAUSED`, `ENDED`, `NOT_OPEN`, `CLOSED`, `MEMBER_LIMIT`, `SOLD_OUT`, `FAILED` 중 하나. 없는 캠페인은 404, 시작 전이면 409 |
 | GET | `:8080/api/coupons/{couponId}/reservation` | `limit`, `perMemberLimit`, `redisCount`, `redisSlots`, `redisPending`(발행이 확인되지 않은 선점 수) |
 | GET | `:8082/api/issued-coupons/{couponId}/count` | `dbCount`, `dbLimit`, `campaignIssued` |
 | GET | `:8082/api/issued-coupons/{couponId}/members/{memberId}/count` | 회원별 발급 수. `issued`, `perMemberLimit` |
@@ -260,7 +288,11 @@ REDIS_LOSS_USERS=1500 ./scripts/verify-no-over-issuance.sh
 - Redis가 데이터를 잃으면 미확인 목록도 함께 잃습니다. 이때 아직 발행하지 않은 선점은 복구되지 않지만, 그 자리도 함께 풀립니다.
 - 발급 기간은 Redis 서버의 시계를 따릅니다. 이 시계가 틀리면 그만큼 일찍 또는 늦게 열리고 닫히므로 NTP로 맞춰야 합니다.
 - 종료 직전의 요청이 `FAILED`를 받으면 선점이 취소된 상태라, 종료 뒤에 재시도하면 `CLOSED`가 됩니다.
+- `coupon-consumer`의 캠페인 API가 멈추면 2초 안에 새 발급도 멈춥니다(503). 중지됐는지 알 수 없는 채로 발급하지 않기 위해서입니다. 앞서 선점한 요청의 재시도는 됩니다.
+- 중지·종료 보장은 Redis 시계가 뒤로 가지 않는다고 봅니다. 시계를 크게 되돌리거나 시계가 뒤처진 복제본으로 장애 조치하면, 그 차이만큼 발급이 더 이어질 수 있습니다.
+- `state-lease`를 줄여 배포할 때는, 옛 값으로 읽은 상태가 만료될 때까지(옛 값만큼) 기다린 뒤에 중지·종료해야 합니다.
+- 중지·종료 요청이 응답 없이 끊기면 상태는 바뀌었을 수 있습니다. 같은 요청을 다시 보내면 완전히 멈춘 뒤에 응답합니다.
 - 캠페인 관리 API와 회원 등급 변경 API에는 인증이 없습니다.
 - 자격은 `coupon-api`만 확인합니다. `coupon-issued` 토픽에 직접 쓴 메시지는 `coupon-consumer`가 등급을 확인하지 않고 처리합니다.
-- Redis가 선점 기록을 잃은 뒤 등급이 바뀐 회원이 재시도하거나 발급 기간이 끝난 뒤 재시도하면, 이미 쿠폰을 받았더라도 `NOT_ELIGIBLE`이나 `CLOSED`를 받습니다. 받은 쿠폰은 그대로 남습니다.
+- Redis가 선점 기록을 잃은 뒤 등급이 바뀐 회원이 재시도하거나 발급 기간이 끝나거나 캠페인이 멈춘 뒤 재시도하면, 이미 쿠폰을 받았더라도 `NOT_ELIGIBLE`, `CLOSED`, `PAUSED`, `ENDED`를 받습니다. 받은 쿠폰은 그대로 남습니다.
 - DB 한도에서 거절된 회원(`REJECTED_BY_DB_LIMIT`)은 coupon-api에서 `ISSUED` 응답을 받은 상태입니다. 이 사실을 사용자에게 알리는 기능은 아직 없습니다.

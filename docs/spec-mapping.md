@@ -1,6 +1,6 @@
 # TLA+ 명세 ↔ 코드 대응표
 
-이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증), [R06(기간 검증)](#r06-기간-검증)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 일곱 명세를 모두 검사합니다.
+이 문서의 액션·변수·상수·불변식 표는 R01(총 발급 한도) 기준입니다. [R02(회원별 한도)](#r02-회원별-한도)와 [R03(멱등성)](#r03-멱등성), [R04(원자성)](#r04-원자성), [R04.5(선점 복구)](#r045-선점-복구), [R05(발급 자격 검증)](#r05-발급-자격-검증), [R06(기간 검증)](#r06-기간-검증), [R07(캠페인 상태 검증)](#r07-캠페인-상태-검증)에만 있는 이름은 아래에 따로 정리했습니다. 대조 테스트는 여덟 명세를 모두 검사합니다.
 
 명세: [`spec/R01_CouponIssuance.tla`](../spec/R01_CouponIssuance.tla), 기준 모델: [`spec/R01_CouponIssuance.cfg`](../spec/R01_CouponIssuance.cfg)
 
@@ -259,3 +259,27 @@ R03의 요청 처리에 미확인 목록과 복구 작업을 더한 명세입니
 | `NewReservationInPeriod` | `ReserveAtomicRedisTest`: 기간의 경계, 종료 시각에 걸친 동시 요청 |
 | `IssuedReservedInPeriod` | `CouponIssueServiceTest`, `scripts/verify-issue-period.sh` |
 | `NoFalseRejection` | `ReserveAtomicRedisTest`: 종료 뒤의 재시도와 복구 |
+
+## R07 캠페인 상태 검증
+
+명세: [`spec/R07_CampaignState.tla`](../spec/R07_CampaignState.tla), 기준 모델: [`spec/R07_CampaignState.cfg`](../spec/R07_CampaignState.cfg)
+
+| R07 명세 | 코드 |
+|---|---|
+| `campaignState`, `stoppedAt` | coupon-consumer의 `campaign.state`, `stopped_at`. 명세의 `"active"`, `"paused"`, `"ended"`는 `CampaignState` |
+| `PauseCampaign`, `ResumeCampaign`, `EndCampaign` | `CampaignService#pause`, `resume`, `end`. 조건 확인과 변경은 `CampaignRepository`의 UPDATE 한 문장 |
+| `ConfirmStop`, `WaitForLease = TRUE` | `CampaignStopper#confirmStop`. `state-lease + stop-margin`만큼 기다린 뒤 응답합니다 |
+| `Lease` | `coupon.campaign.state-lease`. coupon-api는 캠페인 응답의 `stateLeaseMs`로 받습니다 |
+| `BeginRenew(s)`, `readFrom` | `RedisClock#nowMillis`. 상태를 읽기 전에 부릅니다 |
+| `ReadState(s)`, `answer` | `CampaignController#get`과 그 HTTP 응답 |
+| `ReceiveState(s)`, `lease`, `LeaseFromReadStart = TRUE` | `CampaignClient#read`, `leases`. 서버(`s`)마다가 아니라 프로세스마다 하나를 나눠 씁니다. 만료를 Lua가 확인하므로 나눠 써도 안전합니다 |
+| `ReserveAtomic(s)`, `StateCheck = "lease"` | `reserve_atomic.lua`. 만료됐으면 `LEASE_EXPIRED`를 돌려주고 `CouponIssueService`가 다시 읽습니다 |
+| `ReplayWhenStopped = TRUE` | `reserve_atomic.lua`가 같은 요청 ID의 선점을 먼저 찾습니다 |
+| `stopConfirmed`, `reservedOpen`, `reservedStopped`, `stateChanges`, `MaxStateChanges` | 모델 전용 |
+
+| 성질 | 확인하는 테스트 |
+|---|---|
+| `NoReservationAfterStop` | `ReserveAtomicRedisTest`, `CampaignClientTest`, `CouponIssueServiceTest`, `CampaignStopperTest`, `scripts/verify-campaign-state.sh` |
+| `IssuedReservedBeforeStop` | `CouponIssueServiceTest`, `scripts/verify-campaign-state.sh` |
+| `NoFalseRejection` | `ReserveAtomicRedisTest`: 멈춘 뒤의 재시도와 복구 |
+| `EndedIsFinal` | `CampaignServiceTest` |

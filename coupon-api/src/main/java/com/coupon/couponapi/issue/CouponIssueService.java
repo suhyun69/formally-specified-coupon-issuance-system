@@ -6,6 +6,7 @@ import com.coupon.common.tla.TlaAction;
 import com.coupon.common.tla.TlaConstant;
 import com.coupon.couponapi.campaign.Campaign;
 import com.coupon.couponapi.campaign.CampaignClient;
+import com.coupon.couponapi.campaign.CampaignClient.CampaignApiUnavailableException;
 import com.coupon.couponapi.config.CouponProperties;
 import com.coupon.couponapi.member.MemberClient;
 import com.coupon.couponapi.publish.CouponEventPublisher;
@@ -22,7 +23,7 @@ import org.springframework.stereotype.Service;
  * 명세의 coupon-api 서버 s 한 대가 요청 하나를 처리하는 흐름.
  * 여러 인스턴스와 요청 스레드가 이 서비스를 동시에 실행하는 것이 명세의 Servers 다.
  *
- * 캠페인이 진행 중이 아니면 Request 로 받아들이지 않는다. 명세의 인스턴스는 시작한 캠페인 하나다.
+ * 캠페인을 시작하지 않았으면 Request 로 받아들이지 않는다. 명세의 인스턴스는 시작한 캠페인 하나다.
  *
  * <pre>
  * Request -> CheckMember -> CheckEligibility -> ReserveAtomic -> Publish -> SettleReservation
@@ -36,6 +37,9 @@ import org.springframework.stereotype.Service;
  *
  * 발급 기간은 reserveAtomic 이 Redis 시계로 확인한다. 기간 안에 선점한 요청은 종료 시각이 지나도 끝까지 발급한다 (R06).
  *
+ * 캠페인 상태는 유효 시간 동안만 믿고, 지났으면 다시 읽는다. 중지·종료가 성공으로 응답한 뒤에는 새로 선점하지 않지만,
+ * 그 전에 선점한 요청은 끝까지 발급한다 (R07).
+ *
  * 같은 요청 ID 로 다시 요청하면 앞서 선점한 자리를 재사용해 같은 메시지를 다시 발행한다 (R03).
  * 앞선 요청이 발행 전에 죽었으면 이때 발급되고, 이미 발행됐으면 coupon-consumer 가 중복을 무시한다.
  *
@@ -46,6 +50,8 @@ import org.springframework.stereotype.Service;
 public class CouponIssueService {
 
     private static final Logger log = LoggerFactory.getLogger(CouponIssueService.class);
+
+    private static final int MAX_LEASE_RENEWALS = 3;
 
     private final CampaignClient campaignClient;
     private final MemberClient memberClient;
@@ -80,6 +86,10 @@ public class CouponIssueService {
 
         // ReserveAtomic(s)
         Reservation reserved = reservations.reserveAtomic(campaign, s.req(), s.reqId(), s.eligible());
+        for (int i = 0; reserved.result() == ReserveResult.LEASE_EXPIRED && i < MAX_LEASE_RENEWALS; i++) {
+            campaign = campaignClient.renew(campaign);
+            reserved = reservations.reserveAtomic(campaign, s.req(), s.reqId(), s.eligible());
+        }
         return switch (reserved.result()) {
             case MEMBER_LIMIT -> {
                 s.finish();
@@ -101,6 +111,16 @@ public class CouponIssueService {
                 s.finish();
                 yield IssueResult.CLOSED;
             }
+            case PAUSED -> {
+                s.finish();
+                yield IssueResult.PAUSED;
+            }
+            case ENDED -> {
+                s.finish();
+                yield IssueResult.ENDED;
+            }
+            // 상태를 읽을 때마다 유효 시간이 지나 있음. 멈춘 캠페인일 수 있으므로 발급하지 않는다.
+            case LEASE_EXPIRED -> throw new CampaignApiUnavailableException(null);
             case OK, REPLAYED -> {
                 s.toPublish(reserved.slot(), reserved.result() == ReserveResult.REPLAYED);
                 yield publishUntilDone(s);
